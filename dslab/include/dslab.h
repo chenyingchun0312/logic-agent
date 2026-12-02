@@ -80,6 +80,18 @@ typedef struct {
     char name[32];
 } dslab_channel;
 
+#define DSLAB_MAX_CHANNEL_MODES 32
+
+typedef struct {
+    int id;
+    char name[96];
+    /* Rate window the library advertises for the mode that was in force when
+     * the list was built. Re-query after switching modes. */
+    uint64_t min_rate;
+    uint64_t max_rate;
+    int rate_count;
+} dslab_channel_mode;
+
 typedef struct {
     char *data;
     size_t len;
@@ -103,6 +115,16 @@ int dslab_open(int index, dslab_device *dev, char *err, size_t errlen);
 int dslab_caps_get(dslab_caps *caps, char *err, size_t errlen);
 int dslab_channels_get(dslab_channel **out, int *count, char *err, size_t errlen);
 int dslab_rates_get(uint64_t **out, int *count, char *err, size_t errlen);
+/* Channel modes the current operation mode offers, each with the samplerate
+ * window libsigrok4DSL reports for it. */
+int dslab_channel_modes_get(dslab_channel_mode **out, int *count,
+                           char *err, size_t errlen);
+/* Resolve a user supplied channel spec ("4", "8ch", "0~3", "D0-D3", or a mode
+ * id) against the offered modes. Returns the mode id, or -1. */
+int dslab_resolve_channel_mode(const char *spec, const dslab_channel_mode *modes,
+                               int nmodes, char *err, size_t errlen);
+/* "Use Channels 0~15 (Max 100MHz)" -> 16; 0 when the name has no channel count. */
+int dslab_mode_channel_count(const char *name);
 int dslab_set_samplerate(uint64_t rate, char *err, size_t errlen);
 int dslab_set_limit(uint64_t samples, char *err, size_t errlen);
 int dslab_set_device_mode(int mode, char *err, size_t errlen);
@@ -137,6 +159,36 @@ int dslab_write_vcd(const char *raw_path, const char *vcd_path,
                     const dslab_channel *channels, int total_channels,
                     uint64_t sample_rate, uint64_t sample_count,
                     char *err, size_t errlen);
+
+/* freq.c */
+#define DSLAB_MAX_FREQ_CHECKS 8
+
+typedef struct {
+    char channel[32];
+    double expect_hz;
+} dslab_freq_request;
+
+typedef struct {
+    int channel;
+    uint64_t sample_count;
+    uint64_t edges;
+    double duty;
+    uint64_t min_gap;
+    uint64_t max_gap;
+    uint64_t median_gap;
+    uint64_t period_samples;
+    uint64_t asymmetry;
+    double freq_hz;
+    /* filled by the caller after matching the request */
+    double expect_hz;
+    double dev_pct;
+} dslab_freq_measure;
+
+int dslab_parse_freq_spec(const char *spec, dslab_freq_request *out, int max,
+                          char *err, size_t errlen);
+int dslab_measure_freq(const uint8_t *raw, uint64_t raw_len, int channels, int chan,
+                       uint64_t sample_rate, dslab_freq_measure *out,
+                       char *err, size_t errlen);
 
 /* config.c */
 int dslab_parse_rate(const char *s, uint64_t *out);

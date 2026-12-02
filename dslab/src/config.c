@@ -79,7 +79,7 @@ int dslab_parse_channels(const char *s, int *indices, int *count,
         char *e = tok + strlen(tok);
         while (e > tok && isspace((unsigned char)e[-1])) *--e = 0;
 
-        int idx = -1;
+        int idx = -1, idx_end = -1;
         if ((tok[0] == 'D' || tok[0] == 'd') && isdigit((unsigned char)tok[1])) {
             idx = atoi(tok + 1);
         } else if (isdigit((unsigned char)tok[0])) {
@@ -89,14 +89,32 @@ int dslab_parse_channels(const char *s, int *indices, int *count,
             free(copy);
             return -1;
         }
-        if (idx < 0 || idx >= DSLAB_MAX_CHANNELS) {
-            snprintf(err, errlen, "channel index %d out of range", idx);
+        /* "D0-D3" / "0-3": a token that starts with N and has '-' after it. */
+        char *dash = strchr(tok, '-');
+        if (dash && dash[1]) {
+            char *tail = dash + 1;
+            if ((*tail == 'D' || *tail == 'd') && isdigit((unsigned char)tail[1]))
+                idx_end = atoi(tail + 1);
+            else if (isdigit((unsigned char)*tail))
+                idx_end = atoi(tail);
+            else {
+                snprintf(err, errlen, "bad channel range '%s'", tok);
+                free(copy);
+                return -1;
+            }
+        }
+        if (idx_end < 0) idx_end = idx;
+        if (idx < 0 || idx_end >= DSLAB_MAX_CHANNELS || idx_end < idx) {
+            snprintf(err, errlen, "channel range %d..%d out of range", idx, idx_end);
             free(copy);
             return -1;
         }
-        int dup = 0;
-        for (int i = 0; i < *count; i++) if (indices[i] == idx) dup = 1;
-        if (!dup) indices[(*count)++] = idx;
+        for (int v = idx; v <= idx_end; v++) {
+            if (*count >= DSLAB_MAX_CHANNELS) break;
+            int dup = 0;
+            for (int i = 0; i < *count; i++) if (indices[i] == v) dup = 1;
+            if (!dup) indices[(*count)++] = v;
+        }
         if (comma) p = comma + 1;
         else break;
     }
@@ -150,6 +168,86 @@ const char *dslab_res_dir(char *buf, size_t len) {
     }
     buf[0] = 0;
     return buf;
+}
+
+int dslab_mode_channel_count(const char *name) {
+    const char *p;
+    if (!name) return 0;
+    /* "Use 16 Channels (Max 20MHz)" — must precede the "Channels 0~15" probe
+     * below, or atoi() would read "(Max 20MHz)" and return 0. */
+    if ((p = strstr(name, "Use "))) {
+        int n = atoi(p + 4);
+        if (n > 0) return n;
+    }
+    /* "Use Channels 0~15" and its Chinese form "使用通道 0~15" */
+    if ((p = strstr(name, "Channels 0~")))
+        return atoi(p + 11) - atoi(p + 10) + 1;
+    if ((p = strstr(name, "Channels")))
+        return atoi(p + 8);
+    if ((p = strstr(name, "通道")))
+        return atoi(p + (int)strlen("通道"));
+    return 0;
+}
+
+int dslab_resolve_channel_mode(const char *spec, const dslab_channel_mode *modes,
+                               int nmodes, char *err, size_t errlen) {
+    if (!spec || !*spec || !modes) return -1;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%s", spec);
+    char *e = buf + strlen(buf);
+    while (e > buf && isspace((unsigned char)e[-1])) *--e = 0;
+    char *p = buf;
+    while (*p && isspace((unsigned char)*p)) p++;
+
+    /* Explicit mode id first: "21", "id 21", "#21" */
+    if (p[0] == '#') p++;
+    else if (!strncasecmp(p, "id", 2) && (isspace((unsigned char)p[2]) || isdigit((unsigned char)p[2]))) {
+        p += 2;
+        while (*p && isspace((unsigned char)*p)) p++;
+    }
+    int n = 0;
+    for (const char *q = p; *q; q++) {
+        if (!isdigit((unsigned char)*q)) { n = 0; break; }
+        n = n * 10 + (*q - '0');
+    }
+    for (int i = 0; n > 0 && i < nmodes; i++)
+        if (modes[i].id == n) return modes[i].id;
+
+    /* Channel count: "4", "4ch", "ch4" */
+    char num[16];
+    size_t k = 0;
+    const char *c = p;
+    if (!strncasecmp(c, "ch", 2)) c += 2;
+    while (isdigit((unsigned char)*c) && k + 1 < sizeof(num)) num[k++] = *c++;
+    num[k] = 0;
+    if (k) {
+        int want = atoi(num);
+        while (*c == 'c' || *c == 'h' || *c == 'C' || *c == 'H' || isspace((unsigned char)*c)) c++;
+        if (!*c) {
+            for (int i = 0; i < nmodes; i++) {
+                /* A stream-mode device also has buffer modes and vice versa,
+                 * so the count alone is ambiguous; the caller disambiguates
+                 * with the stream hint before calling this. */
+                if (dslab_mode_channel_count(modes[i].name) == want) return modes[i].id;
+            }
+        }
+    }
+
+    /* Channel list: "D0-D3" / "D0,D1,D3" -> count, then match by count. */
+    int indices[DSLAB_MAX_CHANNELS];
+    int count = 0;
+    char copy[256];
+    snprintf(copy, sizeof(copy), "%s", spec);
+    /* dslab_parse_channels wants D<n> or bare numbers */
+    if (dslab_parse_channels(copy, indices, &count, NULL, 0) == 0 && count > 0) {
+        for (int i = 0; i < nmodes; i++)
+            if (dslab_mode_channel_count(modes[i].name) == count) return modes[i].id;
+    }
+
+    snprintf(err, errlen,
+             "unknown channel mode '%s' (use a mode id, 4ch/8ch/16ch, or D0-D3)",
+             spec);
+    return -1;
 }
 
 char *dslab_make_run_dir(const char *out, char *buf, size_t len) {

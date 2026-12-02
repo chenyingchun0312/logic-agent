@@ -276,7 +276,7 @@ int dslab_write_vcd(const char *raw_path, const char *vcd_path,
     const double ns_per_sample = 1e9 / (double)sample_rate;
     int prev[DSLAB_MAX_CHANNELS];
     for (int i = 0; i < en; i++) prev[i] = -1;
-    uint64_t last_ts = ~0ull;
+    uint64_t last_ts = 0;
     fprintf(out, "#0\n");
 
     for (uint64_t s = 0; s < sample_count; s++) {

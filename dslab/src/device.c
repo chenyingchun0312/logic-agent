@@ -342,6 +342,78 @@ int dslab_rates_get(uint64_t **out, int *count, char *err, size_t errlen) {
     return 0;
 }
 
+/* libsigrok4DSL lists the channel modes as GVariant<uint64> pointing at a
+ * NULL-terminated array of sr_list_item. The library owns that table, so walk
+ * it instead of copying it: it is rebuilt on every config_list() call and its
+ * contents depend on the operation mode actually in force. */
+int dslab_channel_modes_get(dslab_channel_mode **out, int *count,
+                           char *err, size_t errlen) {
+    *out = NULL;
+    *count = 0;
+
+    /* Remember the operation mode: the CHANNEL_MODE list is filtered by the
+     * driver's stream flag, and SR_CONF_CHANNEL_MODE never touches that flag.
+     * Only a real SR_CONF_OPERATION_MODE transition re-derives it, so ask for
+     * the opposite mode and immediately switch back. The driver ignores a
+     * request for the mode already in force. */
+    dslab_caps before;
+    int have_before = (dslab_caps_get(&before, NULL, 0) == 0);
+    bool want_stream = have_before && before.stream;
+    if (have_before) {
+        dslab_set_operation_mode(want_stream ? LO_OP_BUFFER : LO_OP_STREAM, NULL, 0);
+        dslab_set_operation_mode(want_stream ? LO_OP_STREAM : LO_OP_BUFFER, NULL, 0);
+    }
+
+    GVariant *g = NULL;
+    int rc = ds_get_actived_device_config_list(NULL, SR_CONF_CHANNEL_MODE, &g);
+    if (rc != SR_OK || !g) {
+        set_err(err, errlen, "cannot query channel modes: %s (%d)", sr_error_str(rc), rc);
+        return -1;
+    }
+    const struct sr_list_item *items =
+        (const struct sr_list_item *)(uintptr_t)g_variant_get_uint64(g);
+    g_variant_unref(g);
+    if (!items) {
+        set_err(err, errlen, "channel mode list is null");
+        return -1;
+    }
+    int n = 0;
+    while (items[n].id >= 0 && items[n].name && n < DSLAB_MAX_CHANNEL_MODES) n++;
+    dslab_channel_mode *modes = calloc(n ? n : 1, sizeof(*modes));
+    if (!modes) {
+        set_err(err, errlen, "out of memory");
+        return -1;
+    }
+    for (int i = 0; i < n; i++) {
+        modes[i].id = items[i].id;
+        snprintf(modes[i].name, sizeof(modes[i].name), "%s", items[i].name);
+        /* The library slices the samplerates list to
+         * [samplerates_min_index, samplerates_max_index] for the mode that was
+         * in force when the list was requested (dsl_adjust_samplerate re-clamps
+         * it on every CHANNEL_MODE change), so ask again after switching. Only
+         * modes from the family currently in force are probed: the driver lets
+         * a cross-family CHANNEL_MODE through without updating devc->stream. */
+        bool mode_is_stream = strstr(modes[i].name, "Channels 0~") == NULL;
+        if (have_before && mode_is_stream != want_stream) continue;
+        uint64_t *rates = NULL;
+        int nrates = 0;
+        if (dslab_set_channel_mode(modes[i].id, NULL, 0) != 0) continue;
+        if (dslab_rates_get(&rates, &nrates, NULL, 0) == 0) {
+            if (nrates > 0) {
+                modes[i].min_rate = rates[0];
+                modes[i].max_rate = rates[nrates - 1];
+                modes[i].rate_count = nrates;
+            }
+            free(rates);
+        }
+    }
+
+    if (have_before) dslab_set_channel_mode(before.channel_mode, NULL, 0);
+    *out = modes;
+    *count = n;
+    return 0;
+}
+
 int dslab_set_vth(double vth, char *err, size_t errlen) {
     GVariant *g = g_variant_new_double(vth);
     int rc = ds_set_actived_device_config(NULL, NULL, SR_CONF_VTH, g);

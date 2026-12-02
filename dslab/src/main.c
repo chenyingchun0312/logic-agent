@@ -1,5 +1,6 @@
 #include "dslab.h"
 #include <ctype.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -24,9 +25,14 @@ static void usage(void) {
         "  --operation MODE     buffer (default), stream, or internal self-test\n"
         "  --stream             stream mode instead of buffer mode\n"
         "  --mode N             channel mode id (0..3 stream, 21..23 buffer)\n"
+        "  --channel-mode SPEC  channel mode by id or capacity: 4ch, 8ch, 16ch,\n"
+        "                       D0-D3. See 'dslab capabilities' channel_modes\n"
         "  --trigger SPEC       e.g. D0=R  or  D0=R,D3=1\n"
         "  --trigger-pos PCT    trigger position in percent (default 0)\n"
         "  --vth VOLTS          threshold voltage, e.g. 1.8\n"
+        "  --check-freq SPEC    measure frequency and compare with expected,\n"
+        "                       e.g. D0=2880000 or D0=2.88M,D1=44100\n"
+        "  --freq-tol PCT       tolerance for --check-freq (default 5)\n"
         "  --out DIR            output directory (default runs/<timestamp>)\n"
         "  --res DIR            DSView resource directory with firmware\n"
         "  --timeout MS         hard process timeout in milliseconds\n"
@@ -64,8 +70,10 @@ static void emit_error(bool json, const char *code, const char *msg) {
 static int option_takes_value(const char *name) {
     static const char *const valued[] = {
         "--res", "--channels", "--rate", "--duration", "--samples",
-        "--operation", "--mode", "--trigger", "--trigger-pos", "--vth",
-        "--out", "--timeout", "--file",
+        "--operation", "--mode", "--channel-mode", "--ch-mode",
+        "--trigger", "--trigger-pos", "--vth",
+        "--check-freq", "--freq-tol",
+        "--limit", "--out", "--timeout", "--file",
     };
     for (size_t i = 0; i < sizeof(valued) / sizeof(valued[0]); i++)
         if (!strcmp(name, valued[i])) return 1;
@@ -238,6 +246,25 @@ static int cmd_capabilities(int argc, char **argv, bool json) {
         emit_error(json, "open_failed", err);
         return EXIT_HW;
     }
+    /* The library filters the channel-mode list by the active operation mode,
+     * so "--operation buffer" is the only way to see the buffer family
+     * (the driver defaults to stream). */
+    const char *operation_s = arg_value(argc, argv, "--operation");
+    if (operation_s) {
+        int operation;
+        if (!strcmp(operation_s, "buffer")) operation = LO_OP_BUFFER;
+        else if (!strcmp(operation_s, "stream")) operation = LO_OP_STREAM;
+        else if (!strcmp(operation_s, "internal")) operation = LO_OP_INTEST;
+        else {
+            emit_error(json, "usage", "--operation must be buffer, stream, or internal");
+            return EXIT_USAGE;
+        }
+        if (dslab_set_device_mode(LOGIC, err, sizeof(err)) != 0 ||
+            dslab_set_operation_mode(operation, err, sizeof(err)) != 0) {
+            emit_error(json, "config_failed", err);
+            return EXIT_HW;
+        }
+    }
     dslab_caps caps;
     if (dslab_caps_get(&caps, err, sizeof(err)) != 0) {
         emit_error(json, "caps_failed", err);
@@ -246,9 +273,9 @@ static int cmd_capabilities(int argc, char **argv, bool json) {
     dslab_channel *chs = NULL;
     int nch = 0;
     dslab_channels_get(&chs, &nch, err, sizeof(err));
-    uint64_t *rates = NULL;
-    int nrates = 0;
-    dslab_rates_get(&rates, &nrates, err, sizeof(err));
+    dslab_channel_mode *modes = NULL;
+    int nmodes = 0;
+    dslab_channel_modes_get(&modes, &nmodes, err, sizeof(err));
 
     dslab_buf b;
     json_init(&b);
@@ -279,7 +306,27 @@ static int cmd_capabilities(int argc, char **argv, bool json) {
         json_kv_bool(&b, "enabled", chs[i].enabled);
         json_raw(&b, "}");
     }
+    json_raw(&b, "],\"channel_modes\":[");
+    for (int i = 0; i < nmodes; i++) {
+        if (i) json_raw(&b, ",");
+        json_raw(&b, "{");
+        json_kv_i64(&b, "id", modes[i].id);
+        json_raw(&b, ",");
+        json_kv_str(&b, "name", modes[i].name);
+        json_raw(&b, ",");
+        json_kv_i64(&b, "channels", dslab_mode_channel_count(modes[i].name));
+        json_raw(&b, ",");
+        json_kv_u64(&b, "min_rate", modes[i].min_rate);
+        json_raw(&b, ",");
+        json_kv_u64(&b, "max_rate", modes[i].max_rate);
+        json_raw(&b, ",");
+        json_kv_i64(&b, "rate_count", modes[i].rate_count);
+        json_raw(&b, "}");
+    }
     json_raw(&b, "],\"samplerates\":[");
+    uint64_t *rates = NULL;
+    int nrates = 0;
+    dslab_rates_get(&rates, &nrates, err, sizeof(err));
     for (int i = 0; i < nrates; i++) {
         if (i) json_raw(&b, ",");
         char tmp[32]; snprintf(tmp, sizeof(tmp), "%llu", (unsigned long long)rates[i]);
@@ -290,19 +337,61 @@ static int cmd_capabilities(int argc, char **argv, bool json) {
     else {
         printf("model         : %s\n", caps.model);
         printf("channels      : %d\n", caps.total_channels);
+        printf("channel mode  : %d\n", caps.channel_mode);
         printf("sample rate   : %llu\n", (unsigned long long)caps.sample_rate);
         printf("sample limit  : %llu\n", (unsigned long long)caps.sample_limit);
         printf("hw depth      : %llu bytes\n", (unsigned long long)caps.hw_depth);
-        printf("samplerates   : %d values\n", nrates);
+        printf("channel modes : %d\n", nmodes);
+        for (int i = 0; i < nmodes; i++)
+            printf("  id=%-3d ch=%-2d %llu..%llu Hz (%d rates)  %s\n",
+                   modes[i].id, dslab_mode_channel_count(modes[i].name),
+                   (unsigned long long)modes[i].min_rate,
+                   (unsigned long long)modes[i].max_rate, modes[i].rate_count,
+                   modes[i].name);
     }
     json_free(&b);
     free(chs);
+    free(modes);
     free(rates);
     return 0;
 }
 
+/* -2: the device offered no modes (hardware error), -1: bad spec (usage). */
+static int resolve_channel_mode(const char *spec, bool want_stream,
+                                char *err, size_t errlen) {
+    dslab_channel_mode *modes = NULL;
+    int nmodes = 0;
+    if (dslab_channel_modes_get(&modes, &nmodes, err, errlen) != 0 || nmodes == 0) {
+        if (!err[0]) snprintf(err, errlen, "device offered no channel modes");
+        return -2;
+    }
+    int id = dslab_resolve_channel_mode(spec, modes, nmodes, err, errlen);
+    if (id >= 0) {
+        /* "4ch" is ambiguous when both families are listed. The library names
+         * buffer modes "Use Channels 0~3" and stream modes "Use 3 Channels",
+         * so prefer the family that matches the operation mode. */
+        for (int i = 0; i < nmodes; i++) {
+            if (modes[i].id != id) continue;
+            int is_buffer = strstr(modes[i].name, "Channels 0~") != NULL;
+            if (is_buffer == !want_stream) break;
+            for (int j = 0; j < nmodes; j++) {
+                if (modes[j].id == id) continue;
+                if ((strstr(modes[j].name, "Channels 0~") != NULL) != !want_stream) continue;
+                if (dslab_mode_channel_count(modes[j].name) !=
+                    dslab_mode_channel_count(modes[i].name)) continue;
+                id = modes[j].id;
+                break;
+            }
+            break;
+        }
+    }
+    free(modes);
+    return id;
+}
+
 static int cmd_capture(int argc, char **argv, bool json) {
     char err[512] = {0};
+    char warn[256] = {0};
     const char *chspec = arg_value(argc, argv, "--channels");
     if (!chspec) {
         emit_error(json, "usage", "--channels is required");
@@ -349,8 +438,21 @@ static int cmd_capture(int argc, char **argv, bool json) {
         return EXIT_HW;
     }
     const char *mode_s = arg_value(argc, argv, "--mode");
+    const char *chmode_s = arg_value(argc, argv, "--channel-mode");
+    if (!chmode_s) chmode_s = arg_value(argc, argv, "--ch-mode");
     if (mode_s) {
         if (dslab_set_channel_mode(atoi(mode_s), err, sizeof(err)) != 0) {
+            emit_error(json, "config_failed", err);
+            return EXIT_HW;
+        }
+    } else if (chmode_s) {
+        int id = resolve_channel_mode(chmode_s, operation == LO_OP_STREAM,
+                                      err, sizeof(err));
+        if (id < 0) {
+            emit_error(json, id == -2 ? "caps_failed" : "usage", err);
+            return EXIT_HW;
+        }
+        if (dslab_set_channel_mode(id, err, sizeof(err)) != 0) {
             emit_error(json, "config_failed", err);
             return EXIT_HW;
         }
@@ -368,6 +470,26 @@ static int cmd_capture(int argc, char **argv, bool json) {
     if (dslab_parse_channels(chspec, indices, &count, err, sizeof(err)) != 0 || count == 0) {
         emit_error(json, "usage", err[0] ? err : "no channels selected");
         return EXIT_USAGE;
+    }
+    dslab_freq_request freq_req[DSLAB_MAX_FREQ_CHECKS];
+    int nfreq = 0;
+    const char *freq_s = arg_value(argc, argv, "--check-freq");
+    if (freq_s) {
+        nfreq = dslab_parse_freq_spec(freq_s, freq_req, DSLAB_MAX_FREQ_CHECKS, err, sizeof(err));
+        if (nfreq < 0) {
+            emit_error(json, "usage", err);
+            return EXIT_USAGE;
+        }
+    }
+    double freq_tol = 5.0;
+    const char *tol_s = arg_value(argc, argv, "--freq-tol");
+    if (tol_s) {
+        char *endp = NULL;
+        freq_tol = strtod(tol_s, &endp);
+        if (endp == tol_s || (endp && *endp) || freq_tol < 0) {
+            emit_error(json, "usage", "invalid --freq-tol");
+            return EXIT_USAGE;
+        }
     }
     dslab_channel *chs = NULL;
     int nch = 0;
@@ -435,6 +557,18 @@ static int cmd_capture(int argc, char **argv, bool json) {
     if (pos_s) pos = atoi(pos_s);
     if (pos < 0) pos = 0;
     if (pos > 90) pos = 90;
+    /* DSView pins the trigger position to 1% in stream mode: the hardware
+     * streams live data and has no place to park a long pre-trigger buffer. */
+    int pos_effective = pos;
+    bool pos_overridden = false;
+    if (operation == LO_OP_STREAM && pos != 1) {
+        pos_effective = 1;
+        pos_overridden = true;
+        snprintf(warn, sizeof(warn),
+                 "stream mode fixes the trigger position at 1%%; --trigger-pos %d was ignored",
+                 pos);
+        pos = 1;
+    }
     if (dslab_set_trigger(trig, pos, err, sizeof(err)) != 0) {
         free(chs);
         emit_error(json, "config_failed", err);
@@ -492,10 +626,70 @@ static int cmd_capture(int argc, char **argv, bool json) {
                                  res.sample_count, err, sizeof(err));
     }
 
+    /* Frequency measurement runs on the captured bytes so the answer is what
+     * the hardware actually sampled, not what we asked it to sample. */
+    dslab_freq_measure freq[DSLAB_MAX_FREQ_CHECKS];
+    int nfreq_ok = 0;
+    bool mismatch = false;
+    int freq_rc = 0;
+    if (nfreq > 0 && res.raw_bytes > 0) {
+        size_t raw_len = (size_t)res.raw_bytes;
+        uint8_t *rawbuf = (uint8_t *)malloc(raw_len);
+        FILE *rf = rawbuf ? fopen(raw, "rb") : NULL;
+        if (rf) {
+            if (fread(rawbuf, 1, raw_len, rf) != raw_len) raw_len = 0;
+            fclose(rf);
+        } else {
+            raw_len = 0;
+        }
+        if (raw_len == 0) {
+            free(rawbuf);
+            freq_rc = -1;
+            snprintf(err, sizeof(err), "cannot read '%s' for --check-freq", raw);
+        } else {
+            /* Map the enabled channels to their position in the packed stream. */
+            int en_idx[DSLAB_MAX_CHANNELS];
+            int en_n = 0;
+            for (int i = 0; i < nch; i++)
+                if (chs[i].enabled && en_n < DSLAB_MAX_CHANNELS) en_idx[en_n++] = chs[i].index;
+            for (int i = 0; i < nfreq && freq_rc == 0; i++) {
+                int want = -1;
+                int parsed[DSLAB_MAX_CHANNELS];
+                int pn = 0;
+                if (dslab_parse_channels(freq_req[i].channel, parsed, &pn, NULL, 0) == 0 && pn == 1)
+                    want = parsed[0];
+                int slot = -1;
+                for (int k = 0; k < en_n; k++) if (en_idx[k] == want) slot = k;
+                if (slot < 0) {
+                    freq_rc = -1;
+                    snprintf(err, sizeof(err),
+                             "channel %s is not in --channels %s",
+                             freq_req[i].channel, chspec);
+                    break;
+                }
+                dslab_freq_measure m;
+                char ferr[256] = {0};
+                if (dslab_measure_freq(rawbuf, raw_len, en_n, slot, res.sample_rate, &m,
+                                       ferr, sizeof(ferr)) != 0) {
+                    freq_rc = -1;
+                    snprintf(err, sizeof(err), "%s", ferr);
+                    break;
+                }
+                m.expect_hz = freq_req[i].expect_hz;
+                m.dev_pct = m.freq_hz > 0
+                          ? (m.freq_hz - m.expect_hz) / m.expect_hz * 100.0 : -100.0;
+                m.channel = want;
+                if (fabs(m.dev_pct) > freq_tol) mismatch = true;
+                freq[nfreq_ok++] = m;
+            }
+            free(rawbuf);
+        }
+    }
+
     dslab_buf b;
     json_init(&b);
     json_raw(&b, "{");
-    json_kv_bool(&b, "ok", crc == 0);
+    json_kv_bool(&b, "ok", crc == 0 && freq_rc == 0);
     json_raw(&b, ",");
     json_kv_str(&b, "run_dir", dir);
     json_raw(&b, ",");
@@ -513,6 +707,10 @@ static int cmd_capture(int argc, char **argv, bool json) {
     json_raw(&b, ",");
     json_kv_i64(&b, "enabled_channels", res.enabled_channels);
     json_raw(&b, ",");
+    json_kv_u64(&b, "trigger_pos", (uint64_t)pos_effective);
+    json_raw(&b, ",");
+    json_kv_bool(&b, "trigger_pos_overridden", pos_overridden);
+    json_raw(&b, ",");
     json_kv_bool(&b, "triggered", res.triggered);
     json_raw(&b, ",");
     json_kv_bool(&b, "overflow", res.overflow);
@@ -522,6 +720,45 @@ static int cmd_capture(int argc, char **argv, bool json) {
     json_kv_u64(&b, "trigger_sample", res.trigger_sample);
     json_raw(&b, ",");
     json_kv_double(&b, "elapsed_s", elapsed);
+    if (nfreq > 0) {
+        json_raw(&b, ",");
+        json_raw(&b, "\"frequency_checks\":[");
+        for (int i = 0; i < nfreq_ok; i++) {
+            if (i) json_raw(&b, ",");
+            json_raw(&b, "{");
+            json_kv_str(&b, "channel", chs[freq[i].channel].name);
+            json_raw(&b, ",");
+            json_kv_i64(&b, "index", freq[i].channel);
+            json_raw(&b, ",");
+            json_kv_double(&b, "expect_hz", freq[i].expect_hz);
+            json_raw(&b, ",");
+            json_kv_double(&b, "measured_hz", freq[i].freq_hz);
+            json_raw(&b, ",");
+            json_kv_double(&b, "dev_pct", freq[i].dev_pct);
+            json_raw(&b, ",");
+            json_kv_bool(&b, "match", fabs(freq[i].dev_pct) <= freq_tol);
+            json_raw(&b, ",");
+            json_kv_u64(&b, "period_samples", freq[i].period_samples);
+            json_raw(&b, ",");
+            json_kv_u64(&b, "edges", freq[i].edges);
+            json_raw(&b, ",");
+            json_kv_double(&b, "duty", freq[i].duty);
+            json_raw(&b, ",");
+            json_kv_u64(&b, "gap_min", freq[i].min_gap);
+            json_raw(&b, ",");
+            json_kv_u64(&b, "gap_median", freq[i].median_gap);
+            json_raw(&b, ",");
+            json_kv_u64(&b, "gap_max", freq[i].max_gap);
+            json_raw(&b, ",");
+            json_kv_u64(&b, "asymmetry_samples", freq[i].asymmetry);
+            json_raw(&b, "}");
+        }
+        json_raw(&b, "],");
+        json_kv_double(&b, "freq_tol_pct", freq_tol);
+        json_raw(&b, ",");
+        json_kv_bool(&b, "frequency_mismatch", mismatch);
+    }
+    if (warn[0]) { json_raw(&b, ","); json_kv_str(&b, "warning", warn); }
     if (err[0]) { json_raw(&b, ","); json_kv_str(&b, "message", err); }
     json_raw(&b, "}\r\n");
 
@@ -536,11 +773,18 @@ static int cmd_capture(int argc, char **argv, bool json) {
                (unsigned long long)res.raw_bytes, elapsed);
         printf("raw=%s\n", raw);
         if (vcd_rc == 0) printf("vcd=%s\n", vcd);
+        if (warn[0]) printf("warning=%s\n", warn);
+        for (int i = 0; i < nfreq_ok; i++) {
+            printf("%-4s %12.3f Hz (expect %.3f, %+.2f%%) period=%llu samples%s\n",
+                   chs[freq[i].channel].name, freq[i].freq_hz, freq[i].expect_hz,
+                   freq[i].dev_pct, (unsigned long long)freq[i].period_samples,
+                   fabs(freq[i].dev_pct) <= freq_tol ? "" : "  MISMATCH");
+        }
         if (err[0]) printf("error=%s\n", err);
     }
     json_free(&b);
     free(chs);
-    return crc == 0 ? 0 : EXIT_HW;
+    return (crc == 0 && freq_rc == 0) ? 0 : EXIT_HW;
 }
 
 
