@@ -89,10 +89,13 @@ int dslab_measure_freq(const uint8_t *raw, uint64_t raw_len, int channels, int c
         return -1;
     }
 
-    /* Pass 1: locate edges. Edge k sits at sample index positions[k]. */
+    /* Pass 1: locate edges. Edge k sits at sample index positions[k]; lv[k] is
+     * the level the signal holds right after that edge. */
     uint64_t cap = 1024, n_edges = 0;
     uint64_t *pos = (uint64_t *)malloc(cap * sizeof(*pos));
-    if (!pos) {
+    uint8_t *lv = (uint8_t *)malloc(cap);
+    if (!pos || !lv) {
+        free(pos); free(lv);
         snprintf(err, errlen, "out of memory measuring frequency");
         return -1;
     }
@@ -112,21 +115,30 @@ int dslab_measure_freq(const uint8_t *raw, uint64_t raw_len, int channels, int c
                     uint64_t ncap = cap * 2;
                     uint64_t *np = (uint64_t *)realloc(pos, ncap * sizeof(*np));
                     if (!np) {
-                        free(pos);
+                        free(pos); free(lv);
                         snprintf(err, errlen, "out of memory measuring frequency");
                         return -1;
                     }
                     pos = np;
+                    uint8_t *nl = (uint8_t *)realloc(lv, ncap);
+                    if (!nl) {
+                        free(pos); free(lv);
+                        snprintf(err, errlen, "out of memory measuring frequency");
+                        return -1;
+                    }
+                    lv = nl;
                     cap = ncap;
                 }
-                pos[n_edges++] = g * 64ull + (uint64_t)b;
+                pos[n_edges] = g * 64ull + (uint64_t)b;
+                lv[n_edges] = (uint8_t)v;
+                n_edges++;
             }
             prev = v;
         }
     }
 
     if (n_edges < 2) {
-        free(pos);
+        free(pos); free(lv);
         snprintf(err, errlen, "no edges on channel %d; cannot measure frequency", chan);
         return -1;
     }
@@ -135,7 +147,7 @@ int dslab_measure_freq(const uint8_t *raw, uint64_t raw_len, int channels, int c
     uint64_t *gaps = (uint64_t *)malloc((n_edges - 1) * sizeof(*gaps));
     uint64_t *sorted = (uint64_t *)malloc((n_edges - 1) * sizeof(*sorted));
     if (!gaps || !sorted) {
-        free(pos); free(gaps); free(sorted);
+        free(pos); free(lv); free(gaps); free(sorted);
         snprintf(err, errlen, "out of memory measuring frequency");
         return -1;
     }
@@ -185,22 +197,32 @@ int dslab_measure_freq(const uint8_t *raw, uint64_t raw_len, int channels, int c
         if (period == 0) period = median * 2ull;
     }
 
-    /* Spread between the two gaps that make up each period. */
+    /* Spread between the high and low half of each period. Pair on the level
+     * the gap starts from rather than on even indices: the capture may begin
+     * mid-low, and then gap 0 is a low pulse and gap 1 a high one. */
     uint64_t asym = 0;
     {
-        uint64_t pairs = 0, worst = 0;
-        for (uint64_t i = 0; i + 1 < n_edges; i += 2) {
-            if (i + 2 >= n_edges) break;
-            uint64_t a = gaps[i], b = gaps[i + 1];
-            uint64_t d = a > b ? a - b : b - a;
-            if (d > worst) worst = d;
-            pairs++;
+        /* After an edge at pos[i] the signal holds lv[i]: 1 -> gaps[i] is a
+         * high pulse, 0 -> a low pulse. Pair each high gap with the low gap
+         * that follows it (order-independent) instead of assuming gap 0 is a
+         * high pulse: the capture may start mid-low. */
+        uint64_t high = 0, low = 0, pairs = 0, worst = 0;
+        for (uint64_t i = 0; i + 1 < n_edges; i++) {
+            if (lv[i]) high = gaps[i];
+            else low = gaps[i];
+            if (high && low) {
+                uint64_t d = high > low ? high - low : low - high;
+                if (d > worst) worst = d;
+                pairs++;
+                high = low = 0;
+            }
         }
         if (pairs) asym = worst;
     }
 
     free(gaps);
     free(pos);
+    free(lv);
 
     out->sample_count = nsamples;
     out->edges = n_edges;

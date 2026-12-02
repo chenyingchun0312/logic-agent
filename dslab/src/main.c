@@ -24,7 +24,8 @@ static void usage(void) {
         "  --samples N          explicit sample limit (overrides duration)\n"
         "  --operation MODE     buffer (default), stream, or internal self-test\n"
         "  --stream             stream mode instead of buffer mode\n"
-        "  --mode N             channel mode id (0..3 stream, 21..23 buffer)\n"
+        "  --mode N             channel mode id; list them with 'dslab capabilities'\n"
+        "                       (stream 0..3, buffer 20..22 on DSLogic Plus)\n"
         "  --channel-mode SPEC  channel mode by id or capacity: 4ch, 8ch, 16ch,\n"
         "                       D0-D3. See 'dslab capabilities' channel_modes\n"
         "  --trigger SPEC       e.g. D0=R  or  D0=R,D3=1\n"
@@ -726,7 +727,9 @@ static int cmd_capture(int argc, char **argv, bool json) {
         for (int i = 0; i < nfreq_ok; i++) {
             if (i) json_raw(&b, ",");
             json_raw(&b, "{");
-            json_kv_str(&b, "channel", chs[freq[i].channel].name);
+            char cname[32];
+            snprintf(cname, sizeof(cname), "D%d", freq[i].channel);
+            json_kv_str(&b, "channel", cname);
             json_raw(&b, ",");
             json_kv_i64(&b, "index", freq[i].channel);
             json_raw(&b, ",");
@@ -759,7 +762,16 @@ static int cmd_capture(int argc, char **argv, bool json) {
         json_kv_bool(&b, "frequency_mismatch", mismatch);
     }
     if (warn[0]) { json_raw(&b, ","); json_kv_str(&b, "warning", warn); }
-    if (err[0]) { json_raw(&b, ","); json_kv_str(&b, "message", err); }
+    /* err[] is shared with the VCD writer and the frequency check, both of
+     * which record why they failed. Only report it when something actually
+     * failed, otherwise a successful capture carries a stale message. A
+     * frequency mismatch is a measurement verdict, not a capture failure: it
+     * shows up as ok=false plus frequency_mismatch, with no message. */
+    bool failed_after_capture = crc != 0 || freq_rc != 0;
+    if (err[0] && failed_after_capture) {
+        json_raw(&b, ",");
+        json_kv_str(&b, "message", err);
+    }
     json_raw(&b, "}\r\n");
 
     FILE *mf = fopen(meta, "w");

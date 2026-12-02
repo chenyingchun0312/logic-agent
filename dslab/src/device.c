@@ -264,10 +264,6 @@ int dslab_set_limit(uint64_t samples, char *err, size_t errlen) {
     return 0;
 }
 
-int dslab_set_operation(bool stream, char *err, size_t errlen) {
-    return dslab_set_operation_mode(stream ? LO_OP_STREAM : LO_OP_BUFFER, err, errlen);
-}
-
 int dslab_set_operation_mode(int mode, char *err, size_t errlen) {
     int rc = set_i16(SR_CONF_OPERATION_MODE, mode);
     if (rc != SR_OK) {

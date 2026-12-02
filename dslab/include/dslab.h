@@ -119,8 +119,9 @@ int dslab_rates_get(uint64_t **out, int *count, char *err, size_t errlen);
  * window libsigrok4DSL reports for it. */
 int dslab_channel_modes_get(dslab_channel_mode **out, int *count,
                            char *err, size_t errlen);
-/* Resolve a user supplied channel spec ("4", "8ch", "0~3", "D0-D3", or a mode
- * id) against the offered modes. Returns the mode id, or -1. */
+/* Resolve a user supplied channel spec ("#21", "id 21", "8ch", "ch8", "D0-D3",
+ * "D0,D1,D3") against the offered modes. A bare number is a mode id first and
+ * falls back to a channel count. Returns the mode id, or -1. */
 int dslab_resolve_channel_mode(const char *spec, const dslab_channel_mode *modes,
                                int nmodes, char *err, size_t errlen);
 /* "Use Channels 0~15 (Max 100MHz)" -> 16; 0 when the name has no channel count. */
@@ -128,7 +129,6 @@ int dslab_mode_channel_count(const char *name);
 int dslab_set_samplerate(uint64_t rate, char *err, size_t errlen);
 int dslab_set_limit(uint64_t samples, char *err, size_t errlen);
 int dslab_set_device_mode(int mode, char *err, size_t errlen);
-int dslab_set_operation(bool stream, char *err, size_t errlen);
 int dslab_set_operation_mode(int mode, char *err, size_t errlen);
 int dslab_set_channel_mode(int mode, char *err, size_t errlen);
 int dslab_enable_channel(int index, bool enable, char *err, size_t errlen);
