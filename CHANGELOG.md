@@ -10,6 +10,22 @@
 - `docs/npm.md`、`packaging/npm/README.npm.md`：包体从「约 80 MB」更正为实测的约 35 MB 压缩 / 72 MB 解压（449 个文件）；排错表补上 `npm.ps1`/`npx.ps1` 被执行策略拦住的条目。
 - `docs/mcp-clients.md` 开头加 npm 一节，说明 `npx.cmd` 配置适用于 npm 包，`INSTALL-MCP.cmd` 与绝对路径只属于便携 zip 包。
 
+## [1.3.0] - 2026-12-02
+
+### Added
+- `dslab capabilities` 输出 `channel_modes[]`（`id`/`name`/`channels`/`min_rate`/`max_rate`/`rate_count`），并新增 `--operation buffer|stream`：驱动的 `config_list(SR_CONF_CHANNEL_MODE)` 按 `devc->stream` 过滤，不切换只能看到默认的 stream 家族。
+- `dslab capture --channel-mode SPEC`（`4ch`/`8ch`/`16ch`/`D0-D3`/模式 id）：按 `--operation` 选 stream 或 buffer 家族。驱动的 `config_set(SR_CONF_CHANNEL_MODE)` 不校验 stream 标志，只在应用层过滤才安全。
+- `dslab capture --check-freq CH=HZ[,CH=HZ]` 与 `--freq-tol PCT`：抓完按通道实测频率，偏差超限置 `frequency_mismatch`。输出不施加任何补偿系数——偏差可能来自被测信号自身时钟，不是采样时钟。
+- `dslab capture` 在 stream 模式下收到 `--trigger-pos` 时强制为 1 并给出 `warning` + `trigger_pos_overridden`（手册：stream 模式触发位置固定 1%）。
+- `docs/build-windows.md`：本机手工编译 dslab 的完整步骤（MSYS2 命令行安装、`.deps/dsview` 离线 clone + patch、DLL 拷贝坑）。
+
+### Fixed
+- VCD 首行时间戳重复（`last_ts` 初值由 `~0ull` 改为 0）。
+- `capture` 结尾无条件输出 `message`，成功时也会带上陈旧的失败原因；改为只在写盘/测频真失败时输出。
+- `frequency_checks[].channel` 输出驱动的内部名 `"0"`/`"1"`，改为 `D0`/`D1`。
+- `--channels D0-D2` 区间原先被解析成单通道（`atoi("0-D2")`）。
+- `asymmetry_samples` 原本按奇偶索引配对，抓包从下降沿开始时会配错；改为按边沿后电平配对。
+
 ## [1.2.1] - 2026-11-03
 
 ### Added
