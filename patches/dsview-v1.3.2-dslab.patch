@@ -1,5 +1,17 @@
+diff --git a/libsigrok4DSL/hardware/DSL/dsl.c b/libsigrok4DSL/hardware/DSL/dsl.c
+index 38ffde67..afb85097 100644
+--- a/libsigrok4DSL/hardware/DSL/dsl.c
++++ b/libsigrok4DSL/hardware/DSL/dsl.c
+@@ -1033,6 +1033,7 @@ SR_PRIV int dsl_fpga_arm(const struct sr_dev_inst *sdi)
+     usb = sdi->conn;
+     hdl = usb->devhdl;
+ 
++    memset(&setting, 0, sizeof(setting));
+     setting.sync = 0xf5a5f5a5;
+     setting.mode_header = 0x0001;
+     setting.divider_header = 0x0102;
 diff --git a/libsigrok4DSL/hardware/DSL/dslogic.c b/libsigrok4DSL/hardware/DSL/dslogic.c
-index 3906acc..57d953e 100644
+index 3906acc7..57d953e9 100644
 --- a/libsigrok4DSL/hardware/DSL/dslogic.c
 +++ b/libsigrok4DSL/hardware/DSL/dslogic.c
 @@ -309,7 +309,7 @@ static GSList *scan(GSList *options)
