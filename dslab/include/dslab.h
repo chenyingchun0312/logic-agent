@@ -10,6 +10,27 @@
 
 #define DSLAB_MAX_CHANNELS 32
 
+/* Channel mode families the DSLogic Plus profile offers, with the samplerate
+ * ceiling each one carries (libsigrok4DSL dsl.h: channel_modes[]). Modes below
+ * 20 are stream, 20 and up are buffer; the driver filters its channel-mode list
+ * by the stream flag, so both halves only coexist in this table. */
+typedef struct {
+    int id;
+    int channels;
+    uint64_t ceiling;
+    bool stream; /* false: buffer mode */
+} dslab_mode_table_entry;
+
+#define DSLAB_MODE_TABLE(_)                     \
+    _(3, 3, 100000000ULL, true)                 \
+    _(2, 6, 50000000ULL, true)                  \
+    _(1, 12, 25000000ULL, true)                 \
+    _(0, 16, 20000000ULL, true)                 \
+    _(22, 4, 400000000ULL, false)               \
+    _(21, 8, 200000000ULL, false)               \
+    _(20, 16, 100000000ULL, false)
+
+
 typedef struct {
     char path[900];
     uint64_t size;

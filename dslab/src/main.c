@@ -390,6 +390,58 @@ static int resolve_channel_mode(const char *spec, bool want_stream,
     return id;
 }
 
+/* Real sample rate of a channel mode at a requested rate.
+ *
+ * The library never validates a rate: config_set() stores it verbatim and
+ * dsl_fpga_arm() derives an *integer* divider from the mode, so the hardware
+ * clock can only ever be base/div. Measured on a 4.000 MHz square wave
+ * (mean high run x 8 MHz, tools/eff_rate.py) across every mode of this
+ * profile:
+ *
+ *   req <= 100 MHz   fs = 100 MHz / ceil(100 MHz / req)
+ *   req  > 100 MHz   only exact multiples of 100 MHz up to the mode ceiling
+ *                    are real (200 MHz in the 8-channel buffer mode, 400 MHz
+ *                    in the 4-channel one); anything in between silently
+ *                    runs at 100 MHz, e.g. 150 MHz and 300 MHz.
+ *
+ * The base is the profile's hw_max_samplerate, which dsl.h sets to 100 MHz
+ * for *every* LOGIC mode - not the mode's nominal max_samplerate. That is
+ * why 16 MHz really samples at 14.29 MHz (div 7) and 63 MHz at 50 MHz.
+ */
+static uint64_t mode_ceiling(int mode_id) {
+    static const dslab_mode_table_entry table[] = {
+#define DSLAB_MODE_ROW(_id, _ch, _ceil, _stream) {_id, _ch, _ceil, _stream},
+        DSLAB_MODE_TABLE(DSLAB_MODE_ROW)
+#undef DSLAB_MODE_ROW
+    };
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+        if (table[i].id == mode_id) return table[i].ceiling;
+    return 0;
+}
+
+#define DSLAB_HW_BASE 100000000ULL
+
+static uint64_t effective_rate(int mode_id, uint64_t rate)
+{
+    uint64_t ceiling = mode_ceiling(mode_id);
+    if (rate == 0) return 0;
+    if (rate > DSLAB_HW_BASE) {
+        /* Above the base clock only the doubled (200 MHz) and quadrupled
+         * (400 MHz) gears exist, and only where the mode allows them. Measured:
+         * 200 MHz in both the 8-channel and 4-channel buffer modes, 400 MHz in
+         * the 4-channel one; 150 MHz, 250 MHz, 300 MHz and 350 MHz all quietly
+         * run at 100 MHz (a 300 MHz request reads a 4 MHz input back as
+         * 12 MHz, i.e. the data really is at 100 MHz). */
+        uint64_t mult = rate / DSLAB_HW_BASE;
+        if (rate % DSLAB_HW_BASE == 0 && (mult == 2 || mult == 4) &&
+            (!ceiling || rate <= ceiling))
+            return rate;
+        return DSLAB_HW_BASE;
+    }
+    uint64_t div = (DSLAB_HW_BASE + rate - 1) / rate;
+    return DSLAB_HW_BASE / div;
+}
+
 static int cmd_capture(int argc, char **argv, bool json) {
     char err[512] = {0};
     char warn[256] = {0};
@@ -438,6 +490,12 @@ static int cmd_capture(int argc, char **argv, bool json) {
         emit_error(json, "config_failed", err);
         return EXIT_HW;
     }
+    int indices[DSLAB_MAX_CHANNELS];
+    int count = 0;
+    if (dslab_parse_channels(chspec, indices, &count, err, sizeof(err)) != 0 || count == 0) {
+        emit_error(json, "usage", err[0] ? err : "no channels selected");
+        return EXIT_USAGE;
+    }
     const char *mode_s = arg_value(argc, argv, "--mode");
     const char *chmode_s = arg_value(argc, argv, "--channel-mode");
     if (!chmode_s) chmode_s = arg_value(argc, argv, "--ch-mode");
@@ -466,12 +524,6 @@ static int cmd_capture(int argc, char **argv, bool json) {
         }
     }
 
-    int indices[DSLAB_MAX_CHANNELS];
-    int count = 0;
-    if (dslab_parse_channels(chspec, indices, &count, err, sizeof(err)) != 0 || count == 0) {
-        emit_error(json, "usage", err[0] ? err : "no channels selected");
-        return EXIT_USAGE;
-    }
     dslab_freq_request freq_req[DSLAB_MAX_FREQ_CHECKS];
     int nfreq = 0;
     const char *freq_s = arg_value(argc, argv, "--check-freq");
@@ -492,6 +544,71 @@ static int cmd_capture(int argc, char **argv, bool json) {
             return EXIT_USAGE;
         }
     }
+    uint64_t rate = 0;
+    const char *rate_s = arg_value(argc, argv, "--rate");
+    if (rate_s && dslab_parse_rate(rate_s, &rate) != 0) {
+        emit_error(json, "usage", "invalid --rate");
+        return EXIT_USAGE;
+    }
+    if (rate == 0) {
+        dslab_caps caps;
+        if (dslab_caps_get(&caps, err, sizeof(err)) != 0) {
+            emit_error(json, "caps_failed", err);
+            return EXIT_HW;
+        }
+        rate = caps.sample_rate;
+    }
+    /* Auto-select the channel mode when the caller did not name one. The
+     * library default is the 16-channel stream mode (20 MHz ceiling), so
+     * without this a 3-channel 100 MHz request runs at 20 MHz and nothing in
+     * the report says so. Never call dslab_channel_modes_get() here: it probes
+     * by switching modes, and a failed probe leaves the device in a mode the
+     * ceiling check below would then read. */
+    if (!mode_s && !chmode_s) {
+        static const dslab_mode_table_entry table[] = {
+#define DSLAB_MODE_ROW(_id, _ch, _ceil, _stream) {_id, _ch, _ceil, _stream},
+            DSLAB_MODE_TABLE(DSLAB_MODE_ROW)
+#undef DSLAB_MODE_ROW
+        };
+        const int ntable = (int)(sizeof(table) / sizeof(table[0]));
+        int auto_mode = -1;
+        /* Straight from the table, never by querying the device: probing
+         * channel modes switches them, and the probe may not restore the one it
+         * started from. The row order puts the narrow, slow modes first so the
+         * pick costs the least bandwidth that still reaches the rate. */
+        for (int i = 0; i < ntable; i++) {
+            if (table[i].stream != (operation == LO_OP_STREAM)) continue;
+            if (table[i].channels < count || rate > table[i].ceiling) continue;
+            if (auto_mode < 0 || table[i].ceiling < mode_ceiling(auto_mode))
+                auto_mode = table[i].id;
+        }
+        if (auto_mode >= 0 && dslab_set_channel_mode(auto_mode, err, sizeof(err)) != 0)
+            snprintf(warn, sizeof(warn),
+                     "could not switch to channel mode %d: %s", auto_mode, err);
+    }
+    int active_mode = -1;
+    uint64_t ceiling = 0;
+    {
+        dslab_caps caps;
+        if (dslab_caps_get(&caps, err, sizeof(err)) == 0) {
+            active_mode = caps.channel_mode;
+            ceiling = mode_ceiling(active_mode);
+        }
+    }
+    if (active_mode >= 0 && ceiling && rate > ceiling) {
+        snprintf(err, sizeof(err),
+                 "sample rate %llu Hz exceeds channel mode %d ceiling %llu Hz "
+                 "(%d channels); pick a wider channel mode or a lower rate",
+                 (unsigned long long)rate, active_mode, (unsigned long long)ceiling,
+                 count);
+        emit_error(json, "rate_exceeds_mode", err);
+        return EXIT_USAGE;
+    }
+    /* Channel enables go last: switching the channel mode (above, including the
+     * automatic pick) makes the driver re-apply its own channel list, which
+     * turns every probe back on. Enabling before the switch therefore captured
+     * all 16 channels even for "--channels D0" -- and, worse, the packer then
+     * emitted 16-bit samples that the single-lane decoders misread. */
     dslab_channel *chs = NULL;
     int nch = 0;
     if (dslab_channels_get(&chs, &nch, err, sizeof(err)) != 0) {
@@ -508,29 +625,27 @@ static int cmd_capture(int argc, char **argv, bool json) {
         }
         chs[i].enabled = want;
     }
-
-    uint64_t rate = 0;
-    const char *rate_s = arg_value(argc, argv, "--rate");
-    if (rate_s && dslab_parse_rate(rate_s, &rate) != 0) {
-        free(chs);
-        emit_error(json, "usage", "invalid --rate");
-        return EXIT_USAGE;
-    }
-    if (rate == 0) {
-        dslab_caps caps;
-        if (dslab_caps_get(&caps, err, sizeof(err)) != 0) {
-            free(chs);
-            emit_error(json, "caps_failed", err);
-            return EXIT_HW;
-        }
-        rate = caps.sample_rate;
-    }
     if (dslab_set_samplerate(rate, err, sizeof(err)) != 0) {
         free(chs);
         emit_error(json, "config_failed", err);
         return EXIT_HW;
     }
-
+    /* 实际采样率由分频模型推导，不再回读请求值。
+     *
+     * 驱动用 hw_max_samplerate（本 profile 所有 LOGIC 模式都是 100 MHz）
+     * 做整数分频，所以只有 100 MHz / div 这些点可达到；requested 与 actual
+     * 不一致时，时间轴必须按 sample_rate_actual 换算。 */
+    uint64_t rate_actual = effective_rate(active_mode, rate);
+    int rate_verified = rate_actual != 0;
+    if (rate_actual == 0) {
+        rate_actual = rate;
+    } else if (rate_actual != rate && !warn[0]) {
+        snprintf(warn, sizeof(warn),
+                 "requested %llu Hz but this mode samples at %llu Hz "
+                 "(integer divider of the 100 MHz base); timing has to be "
+                 "scaled with sample_rate_actual, not sample_rate",
+                 (unsigned long long)rate, (unsigned long long)rate_actual);
+    }
     uint64_t samples = 0;
     const char *samples_s = arg_value(argc, argv, "--samples");
     const char *dur_s = arg_value(argc, argv, "--duration");
@@ -616,14 +731,13 @@ static int cmd_capture(int argc, char **argv, bool json) {
     int vcd_rc = -1;
     if (res.raw_bytes > 0) {
         dslab_caps actual;
-        uint64_t actual_rate = rate;
-        if (dslab_caps_get(&actual, err, sizeof(err)) == 0 && actual.sample_rate > 0) {
-            actual_rate = actual.sample_rate;
+        if (dslab_caps_get(&actual, err, sizeof(err)) == 0 && actual.sample_rate > 0)
             caps = actual;
-        }
-        res.sample_rate = actual_rate;
+        /* The device readback repeats what we asked for, so it cannot be used
+         * as the timing base: only rate_actual reflects the divider. */
+        res.sample_rate = rate_actual;
         res.sample_limit = caps.sample_limit;
-        vcd_rc = dslab_write_vcd(raw, vcd, chs, nch, actual_rate,
+        vcd_rc = dslab_write_vcd(raw, vcd, chs, nch, rate_actual,
                                  res.sample_count, err, sizeof(err));
     }
 
@@ -700,6 +814,10 @@ static int cmd_capture(int argc, char **argv, bool json) {
     json_raw(&b, ",");
     json_kv_u64(&b, "sample_rate", caps.sample_rate);
     json_raw(&b, ",");
+    json_kv_u64(&b, "sample_rate_actual", rate_actual);
+    json_raw(&b, ",");
+    json_kv_bool(&b, "rate_verified", rate_verified == 1);
+    json_raw(&b, ",");
     json_kv_u64(&b, "sample_limit", caps.sample_limit);
     json_raw(&b, ",");
     json_kv_u64(&b, "sample_count", res.sample_count);
@@ -707,6 +825,8 @@ static int cmd_capture(int argc, char **argv, bool json) {
     json_kv_u64(&b, "raw_bytes", res.raw_bytes);
     json_raw(&b, ",");
     json_kv_i64(&b, "enabled_channels", res.enabled_channels);
+    json_raw(&b, ",");
+    json_kv_i64(&b, "mode", active_mode);
     json_raw(&b, ",");
     json_kv_u64(&b, "trigger_pos", (uint64_t)pos_effective);
     json_raw(&b, ",");

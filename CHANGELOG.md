@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### Fixed
+- `dslab capture --channels` 只开请求的通道：切换通道模式（含驱动默认模式与自动选择）会让驱动重新应用通道列表、把 16 个探针全打开，原先在模式确定前使能通道，`--channels D0` 实际仍采 16 通道，单通道解码因此读到错排的样点，`--check-freq` 报出 4.1667 MHz 一类的假读数。
+- `sample_rate_actual` 按 100 MHz 整数分频推导：驱动用 `hw_max_samplerate`（本 profile 所有 LOGIC 模式都是 100 MHz）分频，请求值与实际值最多差 21%（16M 实为 14.29M、63M 实为 50M、40M 实为 33.3M），100 MHz 以上只有 200M/400M 真实存在，150/250/300/350M 静默跑 100 MHz；VCD 时间轴与 `--check-freq` 改用该值换算，不一致时给出 warning。
+- `freq.c` 的周期改用首末上升沿跨度平均，避免 12.5 样点/周期时 6/7 交替造成的数个百分点偏差。
+
 ### Changed
 - `README.md` 以 npm 为唯一安装路径：删掉 zip 解压 + `INSTALL-MCP.cmd` + 按客户端手写绝对路径那一整节，只保留一句「没有 Node 时用 Releases 里的便携 zip」；新增驱动、`--backend mock`、数据目录和 PowerShell 执行策略的说明。
 - `docs/npm.md`、`packaging/npm/README.npm.md`：包体从「约 80 MB」更正为实测的约 35 MB 压缩 / 72 MB 解压（449 个文件）；排错表补上 `npm.ps1`/`npx.ps1` 被执行策略拦住的条目。

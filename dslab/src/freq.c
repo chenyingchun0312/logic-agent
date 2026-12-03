@@ -161,41 +161,34 @@ int dslab_measure_freq(const uint8_t *raw, uint64_t raw_len, int channels, int c
     uint64_t gmax = sorted[n_edges - 2];
     free(sorted);
 
-    /* Period: walk gaps from each edge and stop at the first repeat, which is
-     * the next time the waveform returns to the level it started from. A 50%
-     * square wave sampled with a little jitter yields gaps that alternate 17,
-     * 18, 17, 18..., so 2*median (36) misses the true 35; summing until the
-     * level repeats gets it exactly. Median of the per-edge periods then
-     * rejects glitches instead of being dragged by them. */
-    uint64_t period = 0;
+    /* Period from the whole capture, not from a single cycle.
+     *
+     * 4 MHz at a 50 MHz sample rate is a 12.5 sample period, so the integer
+     * gaps alternate 6/7 and the shortest two-gap span is 12 - both report a
+     * frequency that is off by several percent (this produced the bogus
+     * 4.167 MHz reading at the 50 MHz and 25 MHz rates). Measuring from the
+     * first to the last rising edge averages the +-1 sample quantisation over
+     * thousands of periods instead. */
+    double period_f = 0.0;
     {
-        uint64_t *per = (uint64_t *)malloc(n_edges * sizeof(*per));
-        uint64_t np = 0;
-        if (per) {
-            for (uint64_t i = 0; i < n_edges; i++) {
-                uint64_t acc = 0;
-                /* edges alternate on level, so the level repeats after an even
-                 * number of gaps; take the shortest such span that is not a
-                 * single gap. */
-                for (uint64_t j = i; j + 1 < n_edges; j++) {
-                    acc += gaps[j];
-                    uint64_t n_used = j - i + 1;
-                    if (n_used < 2) continue;
-                    if (n_used % 2 != 0) continue;
-                    if (acc >= median && acc <= median * 4ull) {
-                        per[np++] = acc;
-                        break;
-                    }
-                }
-            }
-            if (np > 0) {
-                qsort(per, np, sizeof(*per), cmp_u64);
-                period = per[np / 2];
-            }
-            free(per);
+        uint64_t first = 0, last = 0, n = 0;
+        for (uint64_t i = 0; i < n_edges; i++) {
+            if (!lv[i]) continue;
+            if (n == 0) first = pos[i];
+            last = pos[i];
+            n++;
         }
-        if (period == 0) period = median * 2ull;
+        if (n >= 2 && last > first) {
+            period_f = (double)(last - first) / (double)(n - 1);
+            /* A glitch can make that span nonsense; reject anything the gap
+             * histogram contradicts by more than a factor of two. */
+            if (period_f < (double)gmin / 2.0 || period_f > (double)median * 4.0)
+                period_f = 0.0;
+        }
+        if (period_f == 0.0)
+            period_f = (double)median * 2.0;
     }
+    uint64_t period = (uint64_t)(period_f + 0.5);
 
     /* Spread between the high and low half of each period. Pair on the level
      * the gap starts from rather than on even indices: the capture may begin
@@ -231,8 +224,8 @@ int dslab_measure_freq(const uint8_t *raw, uint64_t raw_len, int channels, int c
     out->max_gap = gmax;
     out->median_gap = median;
     out->period_samples = period;
-    if (period > 0)
-        out->freq_hz = (double)sample_rate / (double)period;
+    if (period_f > 0.0)
+        out->freq_hz = (double)sample_rate / period_f;
     out->asymmetry = asym;
     return 0;
 }

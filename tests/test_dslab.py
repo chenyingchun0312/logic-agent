@@ -157,3 +157,77 @@ def test_self_test_accepts_alternating_pattern(tmp_path, monkeypatch):
     assert result["ok"] is True
     assert result["sample_rate_hz"] == 100_000_000
     assert result["raw_bytes"] == 128
+
+
+def test_capture_uses_derived_sample_rate(tmp_path, monkeypatch):
+    # 16 MHz is not achievable: the divider turns it into 14.2857 MHz. The
+    # capture has to be timed with the derived rate and say so in warnings.
+    captured = tmp_path / "cap"
+    captured.mkdir()
+    (captured / "capture.raw").write_bytes(bytes(16))
+    exe = tmp_path / "dslab.exe"
+    exe.write_bytes(b"stub")
+
+    backend = DslabBackend(executable=str(exe))
+
+    def fake_run(command, **kwargs):
+        if command[1] == "devices":
+            return _FakeCompleted({"ok": True, "devices": [{"index": 0, "name": "DSLogic PLus", "handle": 7}]})
+        return _FakeCompleted({
+            "ok": True,
+            "raw_path": str(captured / "capture.raw"),
+            "vcd_path": "",
+            "sample_rate": 16_000_000,
+            "sample_rate_actual": 14_285_714,
+            "sample_limit": 64,
+            "sample_count": 64,
+            "raw_bytes": 16,
+            "enabled_channels": 2,
+            "triggered": False,
+            "overflow": False,
+            "timed_out": False,
+        })
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    request = CaptureRequest(
+        channels=("D0", "D1"), sample_rate_hz=16_000_000, duration_s=64e-6
+    )
+    signal = backend.capture(request)
+    assert signal.sample_rate_hz == 14_285_714
+    assert any("14285714" in w for w in signal.warnings)
+
+
+def test_capture_without_rate_change_has_no_rate_warning(tmp_path, monkeypatch):
+    captured = tmp_path / "cap"
+    captured.mkdir()
+    (captured / "capture.raw").write_bytes(bytes(16))
+    exe = tmp_path / "dslab.exe"
+    exe.write_bytes(b"stub")
+
+    backend = DslabBackend(executable=str(exe))
+
+    def fake_run(command, **kwargs):
+        if command[1] == "devices":
+            return _FakeCompleted({"ok": True, "devices": [{"index": 0, "name": "DSLogic PLus", "handle": 7}]})
+        return _FakeCompleted({
+            "ok": True,
+            "raw_path": str(captured / "capture.raw"),
+            "vcd_path": "",
+            "sample_rate": 100_000_000,
+            "sample_rate_actual": 100_000_000,
+            "sample_limit": 64,
+            "sample_count": 64,
+            "raw_bytes": 16,
+            "enabled_channels": 2,
+            "triggered": False,
+            "overflow": False,
+            "timed_out": False,
+        })
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    request = CaptureRequest(
+        channels=("D0", "D1"), sample_rate_hz=100_000_000, duration_s=640e-9
+    )
+    signal = backend.capture(request)
+    assert signal.sample_rate_hz == 100_000_000
+    assert not any("integer divider" in w for w in signal.warnings)

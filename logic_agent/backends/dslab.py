@@ -140,12 +140,26 @@ class DslabBackend:
         samples = {channel.id: samples[index] for index, channel in enumerate(channels)}
 
         warnings: list[str] = []
+        if request.trigger is not None and not payload.get("triggered"):
+            warnings.append("trigger did not report a hit")
+        # The hardware clock is an integer divider of 100 MHz, so the rate that
+        # was asked for is often not the rate that was sampled: 16 MHz really
+        # samples at 14.29 MHz and 63 MHz at 50 MHz. dslab reports the derived
+        # value in sample_rate_actual; everything downstream (VCD timescale,
+        # decoder bit timing) has to use it or the timing is off by up to 21%.
+        rate_actual = int(
+            payload.get("sample_rate_actual") or payload.get("sample_rate") or request.sample_rate_hz
+        )
+        if rate_actual != request.sample_rate_hz:
+            warnings.append(
+                f"hardware sampled at {rate_actual} Hz, not the requested "
+                f"{request.sample_rate_hz} Hz (integer divider of the 100 MHz base); "
+                "durations are computed from the actual rate"
+            )
         if payload.get("overflow"):
             warnings.append("device reported buffer overflow")
         if payload.get("timed_out"):
             warnings.append("capture timed out")
-        if request.trigger is not None and not payload.get("triggered"):
-            warnings.append("trigger did not report a hit")
 
         native = {
             "dslab-raw": raw_path,
@@ -160,7 +174,7 @@ class DslabBackend:
             device_id=device.id,
             device_label=device.name,
             channels=channels,
-            sample_rate_hz=int(payload.get("sample_rate") or request.sample_rate_hz),
+            sample_rate_hz=rate_actual,
             samples=samples,
             native_files=native,
             trigger_applied=request.trigger is not None,
@@ -196,7 +210,7 @@ class DslabBackend:
         return {
             "ok": True,
             "mode": "internal-test-pattern",
-            "sample_rate_hz": int(payload.get("sample_rate") or 0),
+            "sample_rate_hz": int(payload.get("sample_rate_actual") or payload.get("sample_rate") or 0),
             "sample_count": int(payload.get("sample_count") or 0),
             "raw_bytes": len(raw),
             "run_dir": payload.get("run_dir"),
