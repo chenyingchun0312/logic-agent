@@ -85,7 +85,7 @@ libusb/WinUSB。装完插上设备，设备管理器里能看到 DSLogic 即可�
 npx -y logic-agent-mcp --version
 ```
 
-输出当前版本号（如 `1.3.0`）就说明运行时（内置 Python、`dslab.exe`、`sigrok-cli`、解码器）都齐了。
+输出当前版本号（如 `1.4.0`）就说明运行时（内置 Python、`dslab.exe`、`sigrok-cli`、解码器）都齐了。
 首次会下载约 35 MB，之后走 npm 缓存。
 
 ### 第 3 步：写进 MCP 客户端

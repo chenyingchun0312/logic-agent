@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-03
+
 ### Added
 - `dslab capture --format vcd|dsl|all`：`dsl` 直接产出 DSView 工程文件 `capture.dsl`（zip 内含 header 段、session JSON 与每块每通道的 `L-<slot>/<block>` 数据块，块内仍按 64 样点一组的 cross 布局），DSView 里打开即可看波形，不必再手工转换；raw 始终保留。
 - `dslab --decoder SPEC`（可重复，`capture` 与 `convert` 都支持）：把协议解码器预挂进 `.dsl` 的 session JSON，DSView 打开时自动加入解码器并绑好探针并带上选项，例如 `--decoder i2s:sck=D0,ws=D2,sd=D1,wordsize=16`、`--decoder uart:rx=D1,baudrate=115200`；`id` 取 DSView 解码器目录名（`libsigrokdecode4DSL/decoders/<id>`），绑到未使能的通道会直接报错而不是生成打不开的工程；给了 `--decoder` 时自动产出 `.dsl`。
@@ -13,11 +15,6 @@
 - `dslab capture --channels` 只开请求的通道：切换通道模式（含驱动默认模式与自动选择）会让驱动重新应用通道列表、把 16 个探针全打开，原先在模式确定前使能通道，`--channels D0` 实际仍采 16 通道，单通道解码因此读到错排的样点，`--check-freq` 报出 4.1667 MHz 一类的假读数。
 - `sample_rate_actual` 按 100 MHz 整数分频推导：驱动用 `hw_max_samplerate`（本 profile 所有 LOGIC 模式都是 100 MHz）分频，请求值与实际值最多差 21%（16M 实为 14.29M、63M 实为 50M、40M 实为 33.3M），100 MHz 以上只有 200M/400M 真实存在，150/250/300/350M 静默跑 100 MHz；VCD 时间轴与 `--check-freq` 改用该值换算，不一致时给出 warning。
 - `freq.c` 的周期改用首末上升沿跨度平均，避免 12.5 样点/周期时 6/7 交替造成的数个百分点偏差。
-
-### Changed
-- `README.md` 以 npm 为唯一安装路径：删掉 zip 解压 + `INSTALL-MCP.cmd` + 按客户端手写绝对路径那一整节，只保留一句「没有 Node 时用 Releases 里的便携 zip」；新增驱动、`--backend mock`、数据目录和 PowerShell 执行策略的说明。
-- `docs/npm.md`、`packaging/npm/README.npm.md`：包体从「约 80 MB」更正为实测的约 35 MB 压缩 / 72 MB 解压（449 个文件）；排错表补上 `npm.ps1`/`npx.ps1` 被执行策略拦住的条目。
-- `docs/mcp-clients.md` 开头加 npm 一节，说明 `npx.cmd` 配置适用于 npm 包，`INSTALL-MCP.cmd` 与绝对路径只属于便携 zip 包。
 
 ## [1.3.0] - 2026-12-02
 
@@ -34,6 +31,11 @@
 - `frequency_checks[].channel` 输出驱动的内部名 `"0"`/`"1"`，改为 `D0`/`D1`。
 - `--channels D0-D2` 区间原先被解析成单通道（`atoi("0-D2")`）。
 - `asymmetry_samples` 原本按奇偶索引配对，抓包从下降沿开始时会配错；改为按边沿后电平配对。
+
+### Changed
+- `README.md` 以 npm 为唯一安装路径：删掉 zip 解压 + `INSTALL-MCP.cmd` + 按客户端手写绝对路径那一整节，只保留一句「没有 Node 时用 Releases 里的便携 zip」；新增驱动、`--backend mock`、数据目录和 PowerShell 执行策略的说明。
+- `docs/npm.md`、`packaging/npm/README.npm.md`：包体从「约 80 MB」更正为实测的约 35 MB 压缩 / 72 MB 解压（449 个文件）；排错表补上 `npm.ps1`/`npx.ps1` 被执行策略拦住的条目。
+- `docs/mcp-clients.md` 开头加 npm 一节，说明 `npx.cmd` 配置适用于 npm 包，`INSTALL-MCP.cmd` 与绝对路径只属于便携 zip 包。
 
 ## [1.2.1] - 2026-11-03
 
