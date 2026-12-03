@@ -333,7 +333,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backend", choices=["mock", "sigrok", "dslab"], default=None)
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
-    service = LogicAgentService(data_dir=args.data_dir)
+    try:
+        service = LogicAgentService(data_dir=args.data_dir)
+    except LogicAgentError as exc:
+        # The client shows stderr verbatim, so keep it to one actionable line
+        # instead of a traceback from inside the server startup.
+        print(f"logic-agent-mcp: {exc.message}", file=sys.stderr)
+        return 2
     if args.backend:
         service.default_backend = args.backend
     McpServer(service).serve()

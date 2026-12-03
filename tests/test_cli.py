@@ -100,3 +100,30 @@ def test_decode_command_reports_protocol_events(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["event_count"] >= 1
     assert payload["protocol"] == "i2c"
+
+
+def _blocked_data_dir(tmp_path):
+    """A path whose parent is a file, so mkdir fails on every platform."""
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory", encoding="utf-8")
+    return blocker / "captures"
+
+
+def test_cli_reports_unwritable_data_dir_without_traceback(tmp_path, capsys):
+    code = main(["--data-dir", str(_blocked_data_dir(tmp_path)), "capabilities"])
+    assert code == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"] == "storage_error"
+    assert "cannot create the capture directory" in payload["message"]
+    assert "--data-dir" in payload["message"]
+
+
+def test_mcp_server_reports_unwritable_data_dir_on_stderr(tmp_path, capsys):
+    from logic_agent.mcp_server import main as mcp_main
+
+    code = mcp_main(["--data-dir", str(_blocked_data_dir(tmp_path))])
+    assert code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot create the capture directory" in captured.err
+    assert "Traceback" not in captured.err

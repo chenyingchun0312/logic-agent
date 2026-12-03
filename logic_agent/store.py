@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .errors import NotFoundError, ValidationError
+from .errors import NotFoundError, StorageError, ValidationError
 from .models import CaptureRequest, CapturedSignal
 from .signal import pack_bits, unpack_bits
 
@@ -20,7 +20,18 @@ _CAPTURE_ID = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 class CaptureStore:
     def __init__(self, root: Path | str) -> None:
         self.root = Path(root).expanduser().resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            # A read-only home or a locked-down %LOCALAPPDATA% turns into a raw
+            # traceback from deep inside the server otherwise: say what failed
+            # and how to point the archive somewhere writable.
+            raise StorageError(
+                f"cannot create the capture directory {self.root}: "
+                f"{exc.strerror or exc}. "
+                "Pass --data-dir <writable path> or set LOGIC_AGENT_DATA_DIR.",
+                details={"capture_dir": str(self.root)},
+            ) from exc
 
     def save(self, captured: CapturedSignal, request: CaptureRequest) -> dict[str, Any]:
         captured.validate()

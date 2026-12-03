@@ -48,3 +48,9 @@ class LimitExceededError(LogicAgentError):
 class CaptureError(LogicAgentError):
     code = "capture_error"
 
+
+class StorageError(LogicAgentError):
+    """The capture archive directory cannot be created or written."""
+
+    code = "storage_error"
+

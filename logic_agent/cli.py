@@ -100,7 +100,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "mcp-install":
         return _run_mcp_install(args)
 
-    service = LogicAgentService(data_dir=args.data_dir)
+    try:
+        service = LogicAgentService(data_dir=args.data_dir)
+    except LogicAgentError as exc:
+        print(json.dumps(exc.to_dict(), indent=2, ensure_ascii=False))
+        return 2
     if args.backend:
         service.default_backend = args.backend
 
