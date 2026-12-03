@@ -16,6 +16,7 @@ static void usage(void) {
         "  dslab devices [--json]\n"
         "  dslab capabilities [--json]\n"
         "  dslab capture once --channels D0[,D1...] [options] [--json]\n"
+        "  dslab convert --raw PATH --dsl PATH --channels D0,D1 --rate 10M [--json]\n"
         "  dslab firmware status [--json]\n"
         "  dslab firmware install --file PATH --pid 0020 [--json]\n\n"
         "Capture options:\n"
@@ -34,6 +35,8 @@ static void usage(void) {
         "  --check-freq SPEC    measure frequency and compare with expected,\n"
         "                       e.g. D0=2880000 or D0=2.88M,D1=44100\n"
         "  --freq-tol PCT       tolerance for --check-freq (default 5)\n"
+        "  --format WHAT        output files: vcd (default), dsl (DSView project),\n"
+        "                       or all; the raw dump is always written\n"
         "  --out DIR            output directory (default runs/<timestamp>)\n"
         "  --res DIR            DSView resource directory with firmware\n"
         "  --timeout MS         hard process timeout in milliseconds\n"
@@ -74,7 +77,8 @@ static int option_takes_value(const char *name) {
         "--operation", "--mode", "--channel-mode", "--ch-mode",
         "--trigger", "--trigger-pos", "--vth",
         "--check-freq", "--freq-tol",
-        "--limit", "--out", "--timeout", "--file",
+        "--limit", "--out", "--timeout", "--file", "--format",
+        "--raw", "--dsl",
     };
     for (size_t i = 0; i < sizeof(valued) / sizeof(valued[0]); i++)
         if (!strcmp(name, valued[i])) return 1;
@@ -706,9 +710,28 @@ static int cmd_capture(int argc, char **argv, bool json) {
         emit_error(json, "io_error", "cannot create output directory");
         return EXIT_HW;
     }
-    char raw[1200], vcd[1200], meta[1200];
+    const char *format = arg_value(argc, argv, "--format");
+    bool want_vcd = true, want_dsl = false;
+    if (format && *format) {
+        if (!strcmp(format, "vcd")) {
+            want_vcd = true;
+        } else if (!strcmp(format, "dsl")) {
+            want_vcd = false;
+            want_dsl = true;
+        } else if (!strcmp(format, "all")) {
+            want_dsl = true;
+        } else {
+            free(chs);
+            emit_error(json, "bad_option",
+                       "--format takes vcd, dsl or all");
+            return EXIT_USAGE;
+        }
+    }
+
+    char raw[1200], vcd[1200], dsl[1200], meta[1200];
     snprintf(raw, sizeof(raw), "%s/capture.raw", dir);
     snprintf(vcd, sizeof(vcd), "%s/capture.vcd", dir);
+    snprintf(dsl, sizeof(dsl), "%s/capture.dsl", dir);
     snprintf(meta, sizeof(meta), "%s/meta.json", dir);
 
     dslab_capture_result res;
@@ -728,7 +751,7 @@ static int cmd_capture(int argc, char **argv, bool json) {
     timespec_get(&t1, TIME_UTC);
     double elapsed = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
 
-    int vcd_rc = -1;
+    int vcd_rc = -1, dsl_rc = -1;
     if (res.raw_bytes > 0) {
         dslab_caps actual;
         if (dslab_caps_get(&actual, err, sizeof(err)) == 0 && actual.sample_rate > 0)
@@ -737,8 +760,13 @@ static int cmd_capture(int argc, char **argv, bool json) {
          * as the timing base: only rate_actual reflects the divider. */
         res.sample_rate = rate_actual;
         res.sample_limit = caps.sample_limit;
-        vcd_rc = dslab_write_vcd(raw, vcd, chs, nch, rate_actual,
-                                 res.sample_count, err, sizeof(err));
+        if (want_vcd && vcd[0])
+            vcd_rc = dslab_write_vcd(raw, vcd, chs, nch, rate_actual,
+                                     res.sample_count, err, sizeof(err));
+        if (want_dsl)
+            dsl_rc = dslab_write_dsl(raw, dsl, chs, nch, rate_actual,
+                                     res.sample_count, res.trigger_sample,
+                                     err, sizeof(err));
     }
 
     /* Frequency measurement runs on the captured bytes so the answer is what
@@ -811,6 +839,8 @@ static int cmd_capture(int argc, char **argv, bool json) {
     json_kv_str(&b, "raw_path", raw);
     json_raw(&b, ",");
     json_kv_str(&b, "vcd_path", vcd_rc == 0 ? vcd : "");
+    json_raw(&b, ",");
+    json_kv_str(&b, "dsl_path", dsl_rc == 0 ? dsl : "");
     json_raw(&b, ",");
     json_kv_u64(&b, "sample_rate", caps.sample_rate);
     json_raw(&b, ",");
@@ -887,7 +917,7 @@ static int cmd_capture(int argc, char **argv, bool json) {
      * failed, otherwise a successful capture carries a stale message. A
      * frequency mismatch is a measurement verdict, not a capture failure: it
      * shows up as ok=false plus frequency_mismatch, with no message. */
-    bool failed_after_capture = crc != 0 || freq_rc != 0;
+    bool failed_after_capture = crc != 0 || freq_rc != 0 || dsl_rc < 0;
     if (err[0] && failed_after_capture) {
         json_raw(&b, ",");
         json_kv_str(&b, "message", err);
@@ -905,6 +935,7 @@ static int cmd_capture(int argc, char **argv, bool json) {
                (unsigned long long)res.raw_bytes, elapsed);
         printf("raw=%s\n", raw);
         if (vcd_rc == 0) printf("vcd=%s\n", vcd);
+        if (dsl_rc == 0) printf("dsl=%s\n", dsl);
         if (warn[0]) printf("warning=%s\n", warn);
         for (int i = 0; i < nfreq_ok; i++) {
             printf("%-4s %12.3f Hz (expect %.3f, %+.2f%%) period=%llu samples%s\n",
@@ -919,6 +950,83 @@ static int cmd_capture(int argc, char **argv, bool json) {
     return (crc == 0 && freq_rc == 0) ? 0 : EXIT_HW;
 }
 
+
+/* 把已有的 raw 转成 DSView 工程文件，不碰硬件：采集时忘了 --format dsl 也能补出来。 */
+static int cmd_convert(int argc, char **argv, bool json) {
+    const char *raw = arg_value(argc, argv, "--raw");
+    const char *dsl = arg_value(argc, argv, "--dsl");
+    const char *chspec = arg_value(argc, argv, "--channels");
+    const char *rate_s = arg_value(argc, argv, "--rate");
+    const char *samples_s = arg_value(argc, argv, "--samples");
+    char err[512] = {0};
+
+    if (!raw || !dsl || !chspec || !rate_s) {
+        emit_error(json, "usage",
+                   "use: dslab convert --raw PATH --dsl PATH --channels D0,D1 --rate 10M");
+        return EXIT_USAGE;
+    }
+    uint64_t rate = 0;
+    if (dslab_parse_rate(rate_s, &rate) != 0 || rate == 0) {
+        emit_error(json, "bad_option", "--rate takes a rate such as 10M or 10000000");
+        return EXIT_USAGE;
+    }
+
+    int idx[DSLAB_MAX_CHANNELS];
+    int count = 0;
+    if (dslab_parse_channels(chspec, idx, &count, err, sizeof(err)) != 0 || count <= 0) {
+        emit_error(json, "bad_option", err[0] ? err : "--channels takes D0,D1,...");
+        return EXIT_USAGE;
+    }
+    int top = 0;
+    for (int i = 0; i < count; i++) if (idx[i] + 1 > top) top = idx[i] + 1;
+    dslab_channel *chs = (dslab_channel *)calloc((size_t)top, sizeof(dslab_channel));
+    if (!chs) {
+        emit_error(json, "io_error", "out of memory");
+        return EXIT_HW;
+    }
+    for (int i = 0; i < count; i++) {
+        chs[idx[i]].enabled = true;
+        chs[idx[i]].index = idx[i];
+        snprintf(chs[idx[i]].name, sizeof(chs[idx[i]].name), "D%d", idx[i]);
+    }
+
+    uint64_t samples = 0;
+    if (samples_s && *samples_s) samples = strtoull(samples_s, NULL, 10);
+    if (samples == 0) {
+        /* 不知道样点数就按 raw 大小反推：每组 en 个通道各 8 字节、64 样点。 */
+        long len = 0;
+        FILE *rf = fopen(raw, "rb");
+        if (rf) {
+            if (fseek(rf, 0, SEEK_END) == 0) len = ftell(rf);
+            fclose(rf);
+        }
+        if (len > 0) samples = ((uint64_t)len / ((uint64_t)count * 8ull)) * 64ull;
+    }
+
+    int rc = dslab_write_dsl(raw, dsl, chs, top, rate, samples, 0, err, sizeof(err));
+    free(chs);
+    if (rc != 0) {
+        emit_error(json, "io_error", err[0] ? err : "cannot write DSL");
+        return EXIT_HW;
+    }
+
+    dslab_buf b;
+    json_init(&b);
+    json_raw(&b, "{");
+    json_kv_bool(&b, "ok", true);
+    json_raw(&b, ",");
+    json_kv_str(&b, "dsl_path", dsl);
+    json_raw(&b, ",");
+    json_kv_u64(&b, "sample_rate", rate);
+    json_raw(&b, ",");
+    json_kv_i64(&b, "channels", count);
+    json_raw(&b, "}\r\n");
+    if (json) { fwrite(b.data, 1, b.len, stdout); fflush(stdout); }
+    else printf("ok=true  dsl=%s  channels=%d  rate=%llu\n", dsl, count,
+                (unsigned long long)rate);
+    json_free(&b);
+    return 0;
+}
 
 static int cmd_firmware_status(bool json) {
     char err[512] = {0};
@@ -1034,6 +1142,8 @@ int main(int argc, char **argv) {
             return EXIT_USAGE;
         }
         rc = cmd_capture(argc, argv, json);
+    } else if (!strcmp(cmd, "convert")) {
+        rc = cmd_convert(argc, argv, json);
     } else {
         usage();
         return EXIT_USAGE;

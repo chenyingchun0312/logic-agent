@@ -1,5 +1,8 @@
 import json
+import random
 import subprocess
+import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -231,3 +234,75 @@ def test_capture_without_rate_change_has_no_rate_warning(tmp_path, monkeypatch):
     signal = backend.capture(request)
     assert signal.sample_rate_hz == 100_000_000
     assert not any("integer divider" in w for w in signal.warnings)
+
+
+DSLAB_BIN = Path(__file__).resolve().parents[1] / "dslab" / "build" / "dslab.exe"
+
+
+@pytest.mark.skipif(not DSLAB_BIN.is_file(), reason="dslab binary has not been built")
+def test_convert_writes_dsl_readable_as_dsview_project(tmp_path):
+    # `dslab convert` turns a raw dump into a DSView .dsl without touching the
+    # device, so the zip layout can be checked on any machine with the binary.
+    # Layout: header/session/decoders plus one "L-<slot>/<block>" entry per
+    # channel per block; each entry is 8 bytes per 64 samples, LSB first.
+    channels = 3
+    groups = 128
+    raw = bytes(random.getrandbits(8) for _ in range(groups * channels * 8))
+    raw_file = tmp_path / "capture.raw"
+    raw_file.write_bytes(raw)
+    dsl_file = tmp_path / "capture.dsl"
+
+    result = subprocess.run(
+        [
+            str(DSLAB_BIN), "convert",
+            "--raw", str(raw_file),
+            "--dsl", str(dsl_file),
+            "--channels", "D0,D1,D2",
+            "--rate", "100M",
+            "--json",
+        ],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["dsl_path"] == str(dsl_file)
+
+    with zipfile.ZipFile(dsl_file) as z:
+        names = set(z.namelist())
+        assert {"header", "session", "decoders"} <= names
+        assert {"L-0/0", "L-1/0", "L-2/0"} <= names
+
+        header = z.read("header").decode()
+        assert "version = 3" in header
+        assert "driver = virtual-session" in header
+        assert f"total samples = {groups * 64}" in header
+        assert "total probes = 3" in header
+        assert "probe0 = D0" in header and "probe2 = D2" in header
+
+        session = json.loads(z.read("session"))
+        assert [c["name"] for c in session["channel"]] == ["D0", "D1", "D2"]
+
+        # Every channel entry of a block must be the same size and 8-byte
+        # aligned, otherwise session_driver.c refuses the file.
+        blobs = [z.read(f"L-{c}/0") for c in range(channels)]
+        assert {len(b) for b in blobs} == {groups * 8}
+        assert all(len(b) % 8 == 0 for b in blobs)
+
+    expected = _unpack_cross(raw, groups * 64, channels)
+    actual = [bytes(bits) for bits in _unpack_bits(blobs, groups * 64)]
+    assert actual == expected
+
+
+def _unpack_bits(blobs, samples_per_channel):
+    """Channel-first bytes -> 0/1 tuples, mirroring the DSView block layout."""
+    out = []
+    for blob in blobs:
+        bits = []
+        for byte in blob:
+            for bit in range(8):
+                if len(bits) == samples_per_channel:
+                    break
+                bits.append((byte >> bit) & 1)
+        out.append(bits)
+    return out

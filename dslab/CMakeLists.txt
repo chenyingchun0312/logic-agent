@@ -40,7 +40,7 @@ target_include_directories(sigrok4dsl PUBLIC
 target_link_libraries(sigrok4dsl PUBLIC
     ${GLIB_LIBRARIES} ${LIBUSB_LIBRARIES} ${ZLIB_LIBRARIES} Threads::Threads)
 
-add_executable(dslab src/main.c src/device.c src/capture.c src/json.c src/config.c src/firmware.c src/freq.c)
+add_executable(dslab src/main.c src/device.c src/capture.c src/json.c src/config.c src/firmware.c src/freq.c src/dsl.c)
 target_include_directories(dslab PRIVATE include "${DSVIEW_ROOT}/libsigrok4DSL" "${GLIB_INCLUDE_DIRS}")
 target_link_libraries(dslab PRIVATE sigrok4dsl)
 if(WIN32)

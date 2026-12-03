@@ -181,6 +181,13 @@ int dslab_write_vcd(const char *raw_path, const char *vcd_path,
                     uint64_t sample_rate, uint64_t sample_count,
                     char *err, size_t errlen);
 
+/* dsl.c: DSView 工程文件 (.dsl)。zip 内含 header 段、session JSON 和每块每通道的
+ * "L-<slot>/<block>" 数据块，可直接在 DSView 里打开看波形。 */
+int dslab_write_dsl(const char *raw_path, const char *dsl_path,
+                    const dslab_channel *channels, int total_channels,
+                    uint64_t sample_rate, uint64_t sample_count,
+                    uint64_t trigger_pos, char *err, size_t errlen);
+
 /* freq.c */
 #define DSLAB_MAX_FREQ_CHECKS 8
 

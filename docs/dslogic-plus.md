@@ -81,6 +81,7 @@ dslab devices --json
 dslab capabilities --json
 dslab capture once --channels D0 --rate 1M --duration 10ms --json
 dslab capture once --channels D0,D1 --rate 10M --trigger "D0=R" --trigger-pos 10 --json
+dslab capture once --channels D0,D1,D2 --rate 100M --duration 200ms --format dsl
 ```
 
 `--json` 模式只向 stdout 输出一条 JSON；驱动日志默认关闭，排障时加 `--verbose`。
@@ -88,8 +89,9 @@ dslab capture once --channels D0,D1 --rate 10M --trigger "D0=R" --trigger-pos 10
 采集目录包含：
 
 - `capture.raw`：DSLogic cross 格式，64 个样本为一帧，每帧按启用通道顺序各 8 字节，LSB-first
-- `capture.vcd`：标准 VCD
-- `meta.json`：采样率、样本数、触发、耗时等
+- `capture.vcd`：标准 VCD（默认输出）
+- `capture.dsl`：DSView 工程文件，`--format dsl` 或 `--format all` 时输出，DSView 直接打开即可看波形
+- `meta.json`：采样率、样本数、触发、耗时等（`dsl_path`/`vcd_path` 按实际输出填）
 
 ## Python / MCP
 
