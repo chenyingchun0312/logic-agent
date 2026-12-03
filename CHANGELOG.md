@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-03
+
+### Fixed
+- 采集目录建不出来时不再抛裸 traceback：`CaptureStore` 把 `OSError` 包成 `storage_error`，带一行可执行的建议（`--data-dir <writable path>` 或 `LOGIC_AGENT_DATA_DIR`）；MCP 入口把这一行打到 stderr 并返回 2，CLI 输出 JSON 错误。只读 home、受限的 `%LOCALAPPDATA%`、`--data-dir` 指到文件上都适用。
+
 ## [1.4.0] - 2026-12-03
 
 ### Added
