@@ -7,6 +7,7 @@
 
 ### Added
 - `dslab capture --format vcd|dsl|all`：`dsl` 直接产出 DSView 工程文件 `capture.dsl`（zip 内含 header 段、session JSON 与每块每通道的 `L-<slot>/<block>` 数据块，块内仍按 64 样点一组的 cross 布局），DSView 里打开即可看波形，不必再手工转换；raw 始终保留。
+- `dslab --decoder SPEC`（可重复，`capture` 与 `convert` 都支持）：把协议解码器预挂进 `.dsl` 的 session JSON，DSView 打开时自动加入解码器并绑好探针并带上选项，例如 `--decoder i2s:sck=D0,ws=D2,sd=D1,wordsize=16`、`--decoder uart:rx=D1,baudrate=115200`；`id` 取 DSView 解码器目录名（`libsigrokdecode4DSL/decoders/<id>`），绑到未使能的通道会直接报错而不是生成打不开的工程；给了 `--decoder` 时自动产出 `.dsl`。
 
 ### Fixed
 - `dslab capture --channels` 只开请求的通道：切换通道模式（含驱动默认模式与自动选择）会让驱动重新应用通道列表、把 16 个探针全打开，原先在模式确定前使能通道，`--channels D0` 实际仍采 16 通道，单通道解码因此读到错排的样点，`--check-freq` 报出 4.1667 MHz 一类的假读数。

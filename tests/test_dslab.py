@@ -294,6 +294,66 @@ def test_convert_writes_dsl_readable_as_dsview_project(tmp_path):
     assert actual == expected
 
 
+def test_convert_attaches_protocol_decoder(tmp_path):
+    # DSView re-adds every entry of the session "decoder" array on load and
+    # binds it to the probe slots named under "channel", so a capture can open
+    # already decoded instead of the user wiring the decoder by hand.
+    channels, groups = 3, 64
+    raw = bytes(random.getrandbits(8) for _ in range(groups * channels * 8))
+    raw_file = tmp_path / "capture.raw"
+    raw_file.write_bytes(raw)
+    dsl_file = tmp_path / "capture.dsl"
+
+    result = subprocess.run(
+        [
+            str(DSLAB_BIN), "convert",
+            "--raw", str(raw_file),
+            "--dsl", str(dsl_file),
+            "--channels", "D0,D1,D2",
+            "--rate", "100M",
+            "--decoder", "i2s:sck=D0,ws=D2,sd=D1,wordsize=16",
+            "--json",
+        ],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    with zipfile.ZipFile(dsl_file) as z:
+        session = json.loads(z.read("session"))
+    decoders = session["decoder"]
+    assert len(decoders) == 1
+    assert decoders[0]["id"] == "i2s"
+    assert decoders[0]["channel"] == [{"sck": 0}, {"ws": 2}, {"sd": 1}]
+    assert decoders[0]["options"] == {"wordsize": 16}
+    assert decoders[0]["version"] == 2
+    # Decode views are laid out after the waveform views.
+    assert decoders[0]["view_index"] == channels
+
+
+def test_convert_rejects_decoder_bound_to_disabled_channel(tmp_path):
+    channels, groups = 3, 64
+    raw = bytes(random.getrandbits(8) for _ in range(groups * channels * 8))
+    raw_file = tmp_path / "capture.raw"
+    raw_file.write_bytes(raw)
+
+    result = subprocess.run(
+        [
+            str(DSLAB_BIN), "convert",
+            "--raw", str(raw_file),
+            "--dsl", str(tmp_path / "capture.dsl"),
+            "--channels", "D0,D1",
+            "--rate", "100M",
+            "--decoder", "i2s:sck=D0,ws=D2",
+            "--json",
+        ],
+        capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert "D2" in payload["message"] and "not enabled" in payload["message"]
+
+
 def _unpack_bits(blobs, samples_per_channel):
     """Channel-first bytes -> 0/1 tuples, mirroring the DSView block layout."""
     out = []

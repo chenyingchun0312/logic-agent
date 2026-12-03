@@ -82,6 +82,8 @@ dslab capabilities --json
 dslab capture once --channels D0 --rate 1M --duration 10ms --json
 dslab capture once --channels D0,D1 --rate 10M --trigger "D0=R" --trigger-pos 10 --json
 dslab capture once --channels D0,D1,D2 --rate 100M --duration 200ms --format dsl
+dslab capture once --channels D0,D1,D2 --rate 100M --duration 200ms --format dsl \
+    --decoder i2s:sck=D0,ws=D2,sd=D1
 ```
 
 `--json` 模式只向 stdout 输出一条 JSON；驱动日志默认关闭，排障时加 `--verbose`。
@@ -92,6 +94,23 @@ dslab capture once --channels D0,D1,D2 --rate 100M --duration 200ms --format dsl
 - `capture.vcd`：标准 VCD（默认输出）
 - `capture.dsl`：DSView 工程文件，`--format dsl` 或 `--format all` 时输出，DSView 直接打开即可看波形
 - `meta.json`：采样率、样本数、触发、耗时等（`dsl_path`/`vcd_path` 按实际输出填）
+
+`--decoder SPEC` 把协议解码器预挂进 `.dsl`（可重复，`capture` 和 `convert` 都支持）：
+`id` 是 DSView 解码器目录名（`.deps/dsview/libsigrokdecode4DSL/decoders/<id>`），
+`chan=Dn` 绑探针，其余 `key=value` 写进解码器选项（纯整数按数值，其余按字符串）。
+DSView 打开工程时自动把解码器加成一条 decode view，不用再手点绑线：
+
+```bash
+dslab capture once --channels D0,D1,D2 --rate 100M --duration 200ms --format dsl \
+    --decoder i2s:sck=D0,ws=D2,sd=D1,wordsize=16
+dslab capture once --channels D0,D1 --rate 25M --duration 50ms --format dsl \
+    --decoder uart:rx=D0,tx=D1,baudrate=115200
+dslab convert --raw runs/x/capture.raw --dsl runs/x/capture.dsl \
+    --channels D0,D1,D2 --rate 100M --decoder i2s:sck=D0,ws=D2,sd=D1
+```
+
+绑到没有使能的通道会直接报错（`decoder i2s binds ws to channel D2, which is not enabled`），
+不会生成一个打不开的工程。
 
 ## Python / MCP
 

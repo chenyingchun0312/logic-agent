@@ -30,10 +30,77 @@ static void dsl_err(char *err, size_t errlen, const char *fmt, ...) {
     va_end(ap);
 }
 
+/* session JSON：channel[] 必须列出要显示的通道（load_config_from_json 会把
+ * 没列出的探针禁用），decoder[] 里每项由 load_decoders() 逐个绑定。 */
+static void build_session(dslab_buf *sb, const dslab_channel *const *en_ch,
+                          char uname[][16], int en_n,
+                          const dslab_decoder_spec *decs, int ndecs) {
+    static const char *const palette[] = {"#C83232", "#1E68BA", "#1A844A",
+                                          "#B4761E", "#7A3FA0", "#0F8C8C"};
+    json_raw(sb, "{\"Version\":3,\"Device\":\"virtual-session\",\"DeviceMode\":0,"
+                 "\"Language\":0,\"Title\":\"dslab\",\"channel\":[");
+    for (int c = 0; c < en_n; c++) {
+        if (c) json_raw(sb, ",");
+        json_raw(sb, "{");
+        json_kv_u64(sb, "index", (uint64_t)c);
+        json_raw(sb, ",");
+        json_kv_u64(sb, "view_index", (uint64_t)c);
+        json_raw(sb, ",");
+        json_kv_u64(sb, "type", 10000u);
+        json_raw(sb, ",");
+        json_kv_bool(sb, "enabled", true);
+        json_raw(sb, ",");
+        json_kv_str(sb, "name", uname[c]);
+        json_raw(sb, ",");
+        json_kv_str(sb, "colour", palette[c % 6]);
+        json_raw(sb, ",\"strigger\":0,\"vdiv\":1,\"coupling\":0,\"vfactor\":0,"
+                     "\"trigValue\":0,\"mapUnit\":\"\",\"mapMin\":0,\"mapMax\":0}");
+    }
+    json_raw(sb, "],\"decoder\":[");
+    for (int d = 0; d < ndecs; d++) {
+        const dslab_decoder_spec *dec = &decs[d];
+        if (d) json_raw(sb, ",");
+        json_raw(sb, "{\"id\":");
+        json_str(sb, dec->id);
+        json_raw(sb, ",\"channel\":[");
+        for (int b = 0; b < dec->nbinds; b++) {
+            if (b) json_raw(sb, ",");
+            char num[16];
+            json_raw(sb, "{");
+            json_str(sb, dec->binds[b].name);
+            json_raw(sb, ":");
+            snprintf(num, sizeof(num), "%d", dec->binds[b].probe);
+            json_raw(sb, num);
+            json_raw(sb, "}");
+        }
+        json_raw(sb, "],\"options\":{");
+        for (int o = 0; o < dec->noptions; o++) {
+            if (o) json_raw(sb, ",");
+            json_str(sb, dec->options[o].name);
+            json_raw(sb, ":");
+            if (dec->options[o].numeric) {
+                char num[32];
+                snprintf(num, sizeof(num), "%lld", dec->options[o].number);
+                json_raw(sb, num);
+            } else {
+                json_str(sb, dec->options[o].value);
+            }
+        }
+        char view[16];
+        json_raw(sb, "},\"version\":2,\"label\":");
+        json_str(sb, dec->id);
+        json_raw(sb, ",\"stacked decoders\":[],\"view_index\":");
+        snprintf(view, sizeof(view), "%d", en_n + d);
+        json_raw(sb, view);
+        json_raw(sb, ",\"show\":{}}");
+    }
+    json_raw(sb, "]}");
+}
+
 /* 每个块每通道写一个 chunk，内容从 raw 里按组解交织出来（raw 是
  * [ch0 8B][ch1 8B]...[chN 8B] 的组内布局）。 */
 static int write_chunk(zipFile zf, const zip_fileinfo *zi, const char *name,
-                       const uint8_t *raw, size_t raw_stride, int en_n,
+                       const uint8_t *raw, size_t raw_stride,
                        size_t groups, uint8_t *chunk, int slot) {
     if (zipOpenNewFileInZip(zf, name, (zip_fileinfo *)zi, NULL, 0, NULL, 0, NULL,
                             Z_DEFLATED, Z_DEFAULT_COMPRESSION) != ZIP_OK)
@@ -48,10 +115,12 @@ static int write_chunk(zipFile zf, const zip_fileinfo *zi, const char *name,
     return zipCloseFileInZip(zf) == ZIP_OK ? 0 : -1;
 }
 
-int dslab_write_dsl(const char *raw_path, const char *dsl_path,
-                    const dslab_channel *channels, int total_channels,
-                    uint64_t sample_rate, uint64_t sample_count,
-                    uint64_t trigger_pos, char *err, size_t errlen) {
+int dslab_write_dsl_ext(const char *raw_path, const char *dsl_path,
+                        const dslab_channel *channels, int total_channels,
+                        uint64_t sample_rate, uint64_t sample_count,
+                        uint64_t trigger_pos,
+                        const dslab_decoder_spec *decoders, int ndecoders,
+                        char *err, size_t errlen) {
     const dslab_channel *en_ch[DSLAB_MAX_CHANNELS];
     int en_n = 0;
     for (int i = 0; i < total_channels; i++)
@@ -59,6 +128,27 @@ int dslab_write_dsl(const char *raw_path, const char *dsl_path,
     if (en_n <= 0) {
         dsl_err(err, errlen, "no enabled channels for DSL");
         return -1;
+    }
+
+    /* 解码器绑的值是通道序号（D3 -> 3），但要写进 session 的是**槽位**
+     * （第几个被使能的通道），两者只在连续使能时相等。 */
+    dslab_decoder_spec resolved[DSLAB_MAX_DECODERS];
+    int nres = ndecoders < DSLAB_MAX_DECODERS ? ndecoders : DSLAB_MAX_DECODERS;
+    int slot_of[DSLAB_MAX_CHANNELS];
+    for (int i = 0; i < DSLAB_MAX_CHANNELS; i++) slot_of[i] = -1;
+    for (int c = 0; c < en_n; c++) slot_of[en_ch[c]->index] = c;
+    for (int d = 0; d < nres; d++) {
+        resolved[d] = decoders[d];
+        for (int b = 0; b < resolved[d].nbinds; b++) {
+            int ch = resolved[d].binds[b].probe;
+            if (ch < 0 || ch >= DSLAB_MAX_CHANNELS || slot_of[ch] < 0) {
+                dsl_err(err, errlen,
+                        "decoder %s binds %s to channel D%d, which is not enabled",
+                        resolved[d].id, resolved[d].binds[b].name, ch);
+                return -1;
+            }
+            resolved[d].binds[b].probe = slot_of[ch];
+        }
     }
 
     FILE *rf = fopen(raw_path, "rb");
@@ -120,32 +210,17 @@ int dslab_write_dsl(const char *raw_path, const char *dsl_path,
     }
     for (int c = 0; c < en_n; c++) {
         int used = (int)strlen(header);
-        snprintf(header + used, sizeof(header) - used, "probe%d = %s\n", c, uname[c]);
+        snprintf(header + used, sizeof(header) - (size_t)used, "probe%d = %s\n", c, uname[c]);
     }
 
-    static const char *const palette[] = {"#C83232", "#1E68BA", "#1A844A",
-                                          "#B4761E", "#7A3FA0", "#0F8C8C"};
-    char session[4096];
-    int off = snprintf(session, sizeof(session),
-                       "{\"Version\":3,\"Device\":\"virtual-session\",\"DeviceMode\":0,"
-                       "\"Language\":0,\"Title\":\"dslab\",\"channel\":[");
-    for (int c = 0; c < en_n && off > 0 && (size_t)off < sizeof(session); c++)
-        off += snprintf(session + off, sizeof(session) - (size_t)off,
-                        "%s{\"index\":%d,\"view_index\":%d,\"type\":10000,\"enabled\":true,"
-                        "\"name\":\"%s\",\"colour\":\"%s\",\"strigger\":0,\"vdiv\":1,"
-                        "\"coupling\":0,\"vfactor\":0,\"trigValue\":0,\"mapUnit\":\"\","
-                        "\"mapMin\":0,\"mapMax\":0,\"mapDefault\":true}",
-                        c ? "," : "", c, c, uname[c], palette[c % 6]);
-    if (off < 0 || (size_t)off + 12 >= sizeof(session)) {
-        dsl_err(err, errlen, "session json does not fit");
-        fclose(rf);
-        return -1;
-    }
-    snprintf(session + off, sizeof(session) - (size_t)off, "],\"decoder\":[]}");
+    dslab_buf session;
+    json_init(&session);
+    build_session(&session, en_ch, uname, en_n, resolved, nres);
 
     zipFile zf = zipOpen64(dsl_path, APPEND_STATUS_CREATE);
     if (!zf) {
         dsl_err(err, errlen, "cannot create DSL '%s'", dsl_path);
+        json_free(&session);
         fclose(rf);
         return -1;
     }
@@ -167,7 +242,6 @@ int dslab_write_dsl(const char *raw_path, const char *dsl_path,
     uint8_t *chunk = NULL;
     char name[48];
     const char *stage = "header";
-    size_t block_bytes = 0;
 
     if (zipOpenNewFileInZip(zf, "header", &zi, NULL, 0, NULL, 0, NULL,
                             Z_DEFLATED, Z_DEFAULT_COMPRESSION) != ZIP_OK) goto done;
@@ -177,7 +251,7 @@ int dslab_write_dsl(const char *raw_path, const char *dsl_path,
     stage = "session";
     if (zipOpenNewFileInZip(zf, "session", &zi, NULL, 0, NULL, 0, NULL,
                             Z_DEFLATED, Z_DEFAULT_COMPRESSION) != ZIP_OK) goto done;
-    if (zipWriteInFileInZip(zf, session, (unsigned int)strlen(session)) != ZIP_OK) goto done;
+    if (zipWriteInFileInZip(zf, session.data, (unsigned int)session.len) != ZIP_OK) goto done;
     if (zipCloseFileInZip(zf) != ZIP_OK) goto done;
 
     stage = "decoders";
@@ -190,7 +264,7 @@ int dslab_write_dsl(const char *raw_path, const char *dsl_path,
     uint64_t left = samples;
     for (uint64_t b = 0; b < blocks; b++) {
         uint64_t block_samples = left > DSL_LEAF_BLOCK_SAMPLES ? DSL_LEAF_BLOCK_SAMPLES : left;
-        block_bytes = (size_t)(block_samples / DSL_GROUP_SAMPLES * DSL_GROUP_BYTES);
+        size_t block_bytes = (size_t)(block_samples / DSL_GROUP_SAMPLES * DSL_GROUP_BYTES);
         size_t want = block_bytes * (size_t)en_n;
         free(blk);
         free(chunk);
@@ -207,7 +281,7 @@ int dslab_write_dsl(const char *raw_path, const char *dsl_path,
         }
         for (int c = 0; c < en_n; c++) {
             snprintf(name, sizeof(name), "L-%d/%llu", c, (unsigned long long)b);
-            if (write_chunk(zf, &zi, name, blk, (size_t)en_n * DSL_GROUP_BYTES, en_n,
+            if (write_chunk(zf, &zi, name, blk, (size_t)en_n * DSL_GROUP_BYTES,
                             block_bytes / DSL_GROUP_BYTES, chunk, c) != 0) {
                 dsl_err(err, errlen, "cannot write chunk '%s'", name);
                 goto done;
@@ -218,13 +292,23 @@ int dslab_write_dsl(const char *raw_path, const char *dsl_path,
     rc = 0;
 
 done:
-    if (rc != 0) dsl_err(err, errlen, "%s: %s", stage, err && *err ? err : "zip write failed");
     free(blk);
     free(chunk);
     if (zipClose(zf, NULL) != ZIP_OK && rc == 0) {
         dsl_err(err, errlen, "cannot finalise DSL '%s'", dsl_path);
         rc = -1;
     }
+    json_free(&session);
     fclose(rf);
+    if (rc != 0 && err && errlen && !err[0]) dsl_err(err, errlen, "%s: zip write failed", stage);
     return rc;
+}
+
+int dslab_write_dsl(const char *raw_path, const char *dsl_path,
+                    const dslab_channel *channels, int total_channels,
+                    uint64_t sample_rate, uint64_t sample_count,
+                    uint64_t trigger_pos, char *err, size_t errlen) {
+    return dslab_write_dsl_ext(raw_path, dsl_path, channels, total_channels,
+                               sample_rate, sample_count, trigger_pos,
+                               NULL, 0, err, errlen);
 }

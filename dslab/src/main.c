@@ -37,6 +37,9 @@ static void usage(void) {
         "  --freq-tol PCT       tolerance for --check-freq (default 5)\n"
         "  --format WHAT        output files: vcd (default), dsl (DSView project),\n"
         "                       or all; the raw dump is always written\n"
+        "  --decoder SPEC       attach a protocol decoder to the DSL, repeatable:\n"
+        "                       'i2s:sck=D0,ws=D2,sd=D1' or 'uart:rx=D1,baudrate=115200'\n"
+        "                       (id must be a DSView decoder directory name)\n"
         "  --out DIR            output directory (default runs/<timestamp>)\n"
         "  --res DIR            DSView resource directory with firmware\n"
         "  --timeout MS         hard process timeout in milliseconds\n"
@@ -52,6 +55,102 @@ static const char *arg_value(int argc, char **argv, const char *name) {
 static int has_flag(int argc, char **argv, const char *name) {
     for (int i = 0; i < argc; i++) if (!strcmp(argv[i], name)) return 1;
     return 0;
+}
+
+/* --decoder id[:key=value][,key=value]...  key 的值写成 D0..D15 就是绑探针，
+ * 其余当作解码器选项（纯整数当数值，否则当字符串）。绑定值不写裸数字，否则
+ * 和整数选项分不开。 */
+static int parse_decoder_spec(const char *spec, dslab_decoder_spec *out,
+                              char *err, size_t errlen) {
+    memset(out, 0, sizeof(*out));
+    if (!spec || !*spec) {
+        snprintf(err, errlen, "--decoder wants id[:key=value,...]");
+        return -1;
+    }
+    char buf[256];
+    if (strlen(spec) >= sizeof(buf)) {
+        snprintf(err, errlen, "decoder spec '%.32s...' is too long", spec);
+        return -1;
+    }
+    snprintf(buf, sizeof(buf), "%s", spec);
+    char *opts = NULL;
+    char *colon = strchr(buf, ':');
+    if (colon) {
+        *colon = 0;
+        opts = colon + 1;
+    }
+    if (!buf[0] || strlen(buf) >= sizeof(out->id)) {
+        snprintf(err, errlen, "decoder spec needs an id such as i2s or uart");
+        return -1;
+    }
+    snprintf(out->id, sizeof(out->id), "%s", buf);
+    if (!opts || !*opts) return 0;
+
+    for (char *tok = strtok(opts, ","); tok; tok = strtok(NULL, ",")) {
+        char *eq = strchr(tok, '=');
+        if (!eq) {
+            snprintf(err, errlen, "decoder %s expects key=value, got '%s'", out->id, tok);
+            return -1;
+        }
+        *eq = 0;
+        const char *key = tok, *val = eq + 1;
+        if (!*key || !*val) {
+            snprintf(err, errlen, "decoder %s has an empty key or value in '%s=%s'",
+                     out->id, key, val);
+            return -1;
+        }
+        if (val[0] == 'd' || val[0] == 'D') {
+            char *end = NULL;
+            long n = strtol(val + 1, &end, 10);
+            if (end && !*end && n >= 0 && n < DSLAB_MAX_CHANNELS) {
+                if (out->nbinds >= DSLAB_MAX_DECODER_BINDS) {
+                    snprintf(err, errlen, "decoder %s binds more than %d channels",
+                             out->id, DSLAB_MAX_DECODER_BINDS);
+                    return -1;
+                }
+                snprintf(out->binds[out->nbinds].name,
+                         sizeof(out->binds[0].name), "%s", key);
+                out->binds[out->nbinds].probe = (int)n;
+                out->nbinds++;
+                continue;
+            }
+        }
+        if (out->noptions >= DSLAB_MAX_DECODER_OPTIONS) {
+            snprintf(err, errlen, "decoder %s sets more than %d options",
+                     out->id, DSLAB_MAX_DECODER_OPTIONS);
+            return -1;
+        }
+        dslab_decoder_option *o = &out->options[out->noptions++];
+        snprintf(o->name, sizeof(o->name), "%s", key);
+        char *end = NULL;
+        long long num = strtoll(val, &end, 10);
+        if (end && !*end) {
+            o->numeric = true;
+            o->number = num;
+        } else {
+            snprintf(o->value, sizeof(o->value), "%s", val);
+        }
+    }
+    return 0;
+}
+
+static int collect_decoders(int argc, char **argv, dslab_decoder_spec *decs,
+                            char *err, size_t errlen) {
+    int n = 0;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--decoder")) continue;
+        if (i + 1 >= argc) {
+            snprintf(err, errlen, "--decoder needs a value");
+            return -1;
+        }
+        if (n >= DSLAB_MAX_DECODERS) {
+            snprintf(err, errlen, "at most %d --decoder specs", DSLAB_MAX_DECODERS);
+            return -1;
+        }
+        if (parse_decoder_spec(argv[i + 1], &decs[n], err, errlen) != 0) return -1;
+        n++;
+    }
+    return n;
 }
 
 static void emit_error(bool json, const char *code, const char *msg) {
@@ -78,7 +177,7 @@ static int option_takes_value(const char *name) {
         "--trigger", "--trigger-pos", "--vth",
         "--check-freq", "--freq-tol",
         "--limit", "--out", "--timeout", "--file", "--format",
-        "--raw", "--dsl",
+        "--raw", "--dsl", "--decoder",
     };
     for (size_t i = 0; i < sizeof(valued) / sizeof(valued[0]); i++)
         if (!strcmp(name, valued[i])) return 1;
@@ -728,6 +827,15 @@ static int cmd_capture(int argc, char **argv, bool json) {
         }
     }
 
+    dslab_decoder_spec decs[DSLAB_MAX_DECODERS];
+    int ndecs = collect_decoders(argc, argv, decs, err, sizeof(err));
+    if (ndecs < 0) {
+        free(chs);
+        emit_error(json, "bad_option", err);
+        return EXIT_USAGE;
+    }
+    if (ndecs > 0) want_dsl = true; /* 要挂解码器就必须产出 .dsl */
+
     char raw[1200], vcd[1200], dsl[1200], meta[1200];
     snprintf(raw, sizeof(raw), "%s/capture.raw", dir);
     snprintf(vcd, sizeof(vcd), "%s/capture.vcd", dir);
@@ -764,9 +872,9 @@ static int cmd_capture(int argc, char **argv, bool json) {
             vcd_rc = dslab_write_vcd(raw, vcd, chs, nch, rate_actual,
                                      res.sample_count, err, sizeof(err));
         if (want_dsl)
-            dsl_rc = dslab_write_dsl(raw, dsl, chs, nch, rate_actual,
-                                     res.sample_count, res.trigger_sample,
-                                     err, sizeof(err));
+            dsl_rc = dslab_write_dsl_ext(raw, dsl, chs, nch, rate_actual,
+                                         res.sample_count, res.trigger_sample,
+                                         decs, ndecs, err, sizeof(err));
     }
 
     /* Frequency measurement runs on the captured bytes so the answer is what
@@ -1003,7 +1111,15 @@ static int cmd_convert(int argc, char **argv, bool json) {
         if (len > 0) samples = ((uint64_t)len / ((uint64_t)count * 8ull)) * 64ull;
     }
 
-    int rc = dslab_write_dsl(raw, dsl, chs, top, rate, samples, 0, err, sizeof(err));
+    dslab_decoder_spec decs[DSLAB_MAX_DECODERS];
+    int ndecs = collect_decoders(argc, argv, decs, err, sizeof(err));
+    if (ndecs < 0) {
+        free(chs);
+        emit_error(json, "bad_option", err);
+        return EXIT_USAGE;
+    }
+    int rc = dslab_write_dsl_ext(raw, dsl, chs, top, rate, samples, 0,
+                                 decs, ndecs, err, sizeof(err));
     free(chs);
     if (rc != 0) {
         emit_error(json, "io_error", err[0] ? err : "cannot write DSL");

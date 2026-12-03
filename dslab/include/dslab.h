@@ -183,6 +183,40 @@ int dslab_write_vcd(const char *raw_path, const char *vcd_path,
 
 /* dsl.c: DSView 工程文件 (.dsl)。zip 内含 header 段、session JSON 和每块每通道的
  * "L-<slot>/<block>" 数据块，可直接在 DSView 里打开看波形。 */
+/* 带协议解码器：DSView 打开工程时按 session JSON 的 decoder[] 自动挂上
+ * 解码器并绑定探针，例如 i2s 的 sck/ws/sd。id 必须与 DSView 里解码器目录名一致
+ * （libsigrokdecode4DSL/decoders/<id>），绑定值写探针序号（0 起）。 */
+#define DSLAB_MAX_DECODERS 4
+#define DSLAB_MAX_DECODER_BINDS 8
+#define DSLAB_MAX_DECODER_OPTIONS 6
+
+typedef struct {
+    char name[32];
+    int probe;
+} dslab_decoder_bind;
+
+typedef struct {
+    char name[32];
+    char value[48];
+    bool numeric;
+    long long number;
+} dslab_decoder_option;
+
+typedef struct {
+    char id[48];
+    dslab_decoder_bind binds[DSLAB_MAX_DECODER_BINDS];
+    int nbinds;
+    dslab_decoder_option options[DSLAB_MAX_DECODER_OPTIONS];
+    int noptions;
+} dslab_decoder_spec;
+
+int dslab_write_dsl_ext(const char *raw_path, const char *dsl_path,
+                        const dslab_channel *channels, int total_channels,
+                        uint64_t sample_rate, uint64_t sample_count,
+                        uint64_t trigger_pos,
+                        const dslab_decoder_spec *decoders, int ndecoders,
+                        char *err, size_t errlen);
+
 int dslab_write_dsl(const char *raw_path, const char *dsl_path,
                     const dslab_channel *channels, int total_channels,
                     uint64_t sample_rate, uint64_t sample_count,
