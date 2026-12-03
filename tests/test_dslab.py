@@ -294,6 +294,7 @@ def test_convert_writes_dsl_readable_as_dsview_project(tmp_path):
     assert actual == expected
 
 
+@pytest.mark.skipif(not DSLAB_BIN.is_file(), reason="dslab binary has not been built")
 def test_convert_attaches_protocol_decoder(tmp_path):
     # DSView re-adds every entry of the session "decoder" array on load and
     # binds it to the probe slots named under "channel", so a capture can open
@@ -330,6 +331,7 @@ def test_convert_attaches_protocol_decoder(tmp_path):
     assert decoders[0]["view_index"] == channels
 
 
+@pytest.mark.skipif(not DSLAB_BIN.is_file(), reason="dslab binary has not been built")
 def test_convert_rejects_decoder_bound_to_disabled_channel(tmp_path):
     channels, groups = 3, 64
     raw = bytes(random.getrandbits(8) for _ in range(groups * channels * 8))
