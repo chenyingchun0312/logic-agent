@@ -321,14 +321,70 @@ def _python_in(directory: Path) -> Path | None:
     return None
 
 
+def _per_user_data_dir(home: Path | None = None) -> Path:
+    """Stable per-user capture root, matching launcher/logic-agent-mcp.mjs."""
+    base_home = Path(home).expanduser() if home else Path.home()
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        if local and os.path.normcase(str(base_home)) == os.path.normcase(str(Path.home())):
+            return Path(local) / "logic-agent"
+        return base_home / "AppData" / "Local" / "logic-agent"
+    base = os.environ.get("XDG_DATA_HOME")
+    if base and os.path.normcase(str(base_home)) == os.path.normcase(str(Path.home())):
+        return Path(base) / "logic-agent"
+    return base_home / ".local" / "share" / "logic-agent"
+
+
+def npx_launch_spec(
+    *,
+    data_dir: str | Path | None = None,
+    backend: str | None = None,
+    package: str = "logic-agent-mcp@latest",
+    home: str | Path | None = None,
+) -> LaunchSpec:
+    """Auto-updating launch: npx resolves the dist-tag again on every start.
+
+    The npx cache directory name comes from the spec string, so `@latest` keeps
+    one directory and a new release replaces the files inside it; the config
+    written to the client never changes. On Windows the command must be
+    `cmd /c npx ...`: `npx` is a .cmd shim that Node-based clients cannot spawn
+    without a shell (spawn EINVAL), and bare `npx` is not an executable either.
+    """
+    resolved = (
+        Path(data_dir).expanduser()
+        if data_dir
+        else _per_user_data_dir(Path(home) if home else None)
+    ).resolve()
+    if os.name == "nt":
+        command, args = "cmd", ["/c", "npx", "-y", package]
+    else:
+        command, args = "npx", ["-y", package]
+    args += ["--data-dir", str(resolved)]
+    if backend:
+        args += ["--backend", backend]
+    return LaunchSpec(
+        command=command,
+        args=args,
+        env={"PYTHONDONTWRITEBYTECODE": "1"},
+        mode="npx",
+        data_dir=str(resolved),
+    )
+
+
 def build_launch_spec(
     *,
     data_dir: str | Path | None = None,
     backend: str | None = None,
     root: str | Path | None = None,
     home: str | Path | None = None,
+    via_npx: bool = False,
+    npx_package: str = "logic-agent-mcp@latest",
 ) -> LaunchSpec:
     """Build the argv clients should use. Never depends on the current directory."""
+    if via_npx:
+        return npx_launch_spec(
+            data_dir=data_dir, backend=backend, package=npx_package, home=home
+        )
     portable = Path(root).expanduser().resolve() if root else bundle_root()
     python: Path | None = None
     environment = {"PYTHONDONTWRITEBYTECODE": "1"}
@@ -845,13 +901,22 @@ def install(
     data_dir: str | Path | None = None,
     backend: str | None = None,
     root: str | Path | None = None,
+    via_npx: bool = False,
+    npx_package: str = "logic-agent-mcp@latest",
 ) -> Installation:
     if scope not in SCOPES:
         raise ConfigError(f"unknown scope: {scope}", details={"scopes": list(SCOPES)})
     loc = locations or Locations.detect()
     requested = [client_by_id(item) for item in only]
     installation = Installation(
-        launch=build_launch_spec(data_dir=data_dir, backend=backend, root=root, home=loc.home),
+        launch=build_launch_spec(
+            data_dir=data_dir,
+            backend=backend,
+            root=root,
+            home=loc.home,
+            via_npx=via_npx,
+            npx_package=npx_package,
+        ),
         include_all=include_all,
         explicit=bool(requested),
     )
@@ -905,6 +970,9 @@ def format_report(installation: Installation, *, dry_run: bool = False) -> str:
         f"  command : {launch.command_line}",
         "",
     ]
+    if launch.mode == "npx":
+        package = next((arg for arg in launch.args if arg.startswith("logic-agent-mcp")), "logic-agent-mcp")
+        lines.insert(3, f"  updates : npx re-resolves {package} on every start")
     if dry_run:
         lines.append("Copy-paste preview (nothing was written):")
         for item in installation.results:

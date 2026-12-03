@@ -53,6 +53,7 @@ CAPTURE.cmd --channels D0,D1 --rate 10M --trigger D0=R --trigger-pos 10 --durati
 INSTALL-MCP.cmd --list       # 看装了哪些客户端、配置写到哪个文件
 INSTALL-MCP.cmd --dry-run    # 只打印可粘贴的配置，不写文件
 INSTALL-MCP.cmd --remove     # 删除这条配置，其它 server 不动
+INSTALL-MCP.cmd --via-npx    # 改成经 npx 启动，重启客户端即拿到新版（需 Node/npm）
 ```
 
 写入的是包内解释器的绝对路径，不需要 `cmd`、`DSLAB_EXE` 或其它环境变量：
@@ -62,6 +63,8 @@ D:\tools\logic-agent\runtime\python\python.exe -m logic_agent.mcp_server --data-
 ```
 
 客户端列表、手动 JSON/TOML、排错见 `docs\MCP-CLIENTS.md`。Agent 推荐顺序：`capabilities` → `list_devices` → `self_test` → `capture` → `analyze_window` / `decode_protocol`。
+
+`--via-npx` 会让客户端改跑 `cmd /c npx -y logic-agent-mcp@latest`（Linux/macOS 是 `npx -y ...`），采集目录随之落到 `%LOCALAPPDATA%\logic-agent`，升级不丢数据，代价是每次启动多约 1.4 秒。细节见 `docs\MCP-CLIENTS.md` 的“自动更新”。
 
 ## 版本与压缩包校验
 

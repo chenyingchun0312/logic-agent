@@ -7,6 +7,7 @@ never read or written.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tomllib
 from pathlib import Path
@@ -295,6 +296,46 @@ def test_source_launch_spec_pins_data_dir_and_pythonpath(tmp_path, monkeypatch):
     assert spec.mode == "source"
     assert spec.args[3] == str((tmp_path / "home" / ".logic_agent_data").resolve())
     assert spec.env["PYTHONPATH"] == str(REPO_ROOT)
+
+
+def test_via_npx_launch_spec_goes_through_npx(tmp_path):
+    spec = build_launch_spec(home=tmp_path / "home", via_npx=True)
+
+    assert spec.mode == "npx"
+    if os.name == "nt":
+        # `npx` is a .cmd shim: Node clients cannot spawn it without a shell.
+        assert spec.command == "cmd"
+        assert spec.args[0:4] == ["/c", "npx", "-y", "logic-agent-mcp@latest"]
+    else:
+        assert spec.command == "npx"
+        assert spec.args[0:3] == ["-y", "logic-agent-mcp@latest"]
+    assert spec.args[-2] == "--data-dir"
+    assert spec.data_dir == spec.args[-1]
+    # Captures must live outside the npx cache, or a version bump would orphan them.
+    assert spec.data_dir.endswith("logic-agent")
+    assert Path(spec.data_dir).parent.name in {"Local", "share"}
+
+
+def test_via_npx_install_writes_the_npx_command(tmp_path):
+    home = tmp_path / "home"
+    _touch(home / ".codex" / "config.toml", "")
+    locations = Locations.detect(home=home, cwd=tmp_path)
+
+    installation = install(locations=locations, only=["codex"], verify=False, via_npx=True)
+
+    assert installation.ok, installation.as_dict()
+    assert installation.launch.mode == "npx"
+    text = (home / ".codex" / "config.toml").read_text(encoding="utf-8")
+    assert "logic-agent-mcp@latest" in text
+    assert "--data-dir" in text
+
+
+def test_via_npx_accepts_a_pinned_package(tmp_path):
+    spec = build_launch_spec(
+        home=tmp_path / "home", via_npx=True, npx_package="logic-agent-mcp@1.4.1"
+    )
+
+    assert "logic-agent-mcp@1.4.1" in spec.args
 
 
 def test_verify_launch_handshake(tmp_path):

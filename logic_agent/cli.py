@@ -35,6 +35,20 @@ def main(argv: list[str] | None = None) -> int:
     setup.add_argument("--scope", choices=list(SCOPES), default="user", help="user: per-user config; project: config in --cwd")
     setup.add_argument("--json", action="store_true", help="Machine-readable result")
     setup.add_argument("--no-verify", action="store_true", help="Do not start the server to verify the launch spec")
+    setup.add_argument(
+        "--via-npx",
+        dest="via_npx",
+        action="store_true",
+        help="Write `cmd /c npx -y logic-agent-mcp@latest` so a client restart picks up new releases",
+    )
+    # Kept so scripts written against the first release of this flag keep working.
+    setup.add_argument("--auto-update", dest="via_npx", action="store_true", help=argparse.SUPPRESS)
+    setup.add_argument(
+        "--npx-package",
+        default="logic-agent-mcp@latest",
+        metavar="SPEC",
+        help="npm spec used by --via-npx (default: logic-agent-mcp@latest)",
+    )
     setup.add_argument("--home", type=Path, default=None, help="Override the user home directory (testing)")
     setup.add_argument("--cwd", type=Path, default=None, help="Project directory for --scope project")
     sub.add_parser("capabilities", help="Show backends and limits")
@@ -213,6 +227,8 @@ def _run_mcp_install(args: argparse.Namespace) -> int:
             verify=not args.no_verify,
             data_dir=args.data_dir,
             backend=args.backend,
+            via_npx=args.via_npx,
+            npx_package=args.npx_package,
         )
     except LogicAgentError as exc:
         print(json.dumps(exc.to_dict(), indent=2, ensure_ascii=False))

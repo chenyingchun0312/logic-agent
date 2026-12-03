@@ -4,14 +4,16 @@
 
 ## npm 包（推荐）
 
-用 npm 包时不需要 `INSTALL-MCP.cmd`，也没有绝对路径要填：所有客户端都配同一条命令即可（Windows 上必须写 `npx.cmd`，客户端不经过 shell）：
+用 npm 包时不需要 `INSTALL-MCP.cmd`，也没有绝对路径要填：所有客户端都配同一条命令即可。Windows 上要写 `cmd /c npx ...` 而不是 `npx.cmd`——`npx` 是 `.cmd` 批处理外壳，Node 系客户端（VS Code、Cursor、Codex CLI 等）用 `child_process.spawn` 直接起 `.cmd` 会报 `EINVAL`（Node 18.20.2 / 20.12.2 起的安全修复），必须过一层 `cmd`：
 
 ```json
 { "mcpServers": { "logic-analyzer": {
-    "command": "npx.cmd",
-    "args": ["-y", "logic-agent-mcp"]
+    "command": "cmd",
+    "args": ["/c", "npx", "-y", "logic-agent-mcp@latest"]
 } } }
 ```
+
+Linux/macOS 上直接 `"command": "npx"`，`args` 去掉 `/c`。不写 `--data-dir` 时默认 `%LOCALAPPDATA%\logic-agent`（`$XDG_DATA_HOME|~/.local/share/logic-agent`），在 npx 缓存之外，升级不丢采集。要改位置就加 `"--data-dir", "<目录>"`。
 
 下面的 `INSTALL-MCP.cmd`、以及 `D:/tools/logic-agent/...` 这类路径，只适用于便携 zip 包。
 
@@ -115,6 +117,7 @@ logic-agent mcp-install --scope project        # 写到当前目录的项目级�
 logic-agent mcp-install --remove               # 删除这一条，其它 server 保留
 logic-agent mcp-install --backend sigrok       # 固定后端；默认由服务自己挑（dslab > sigrok > mock）
 logic-agent mcp-install --data-dir D:\cap      # 采集归档目录，默认 <包目录>\data\captures
+logic-agent mcp-install --via-npx              # 改成经 npx 启动，重启客户端即拿到新版
 logic-agent mcp-install --json                 # 机器可读结果，便于脚本判断
 logic-agent mcp-install --no-verify            # 跳过启动验证
 ```
@@ -134,6 +137,21 @@ D:\tools\logic-agent\runtime\python\python.exe -m logic_agent.mcp_server --data-
 - 没有写 `--backend`：服务自己选（有 `dslab.exe` 就用 dslab，否则 sigrok，最后回退 mock）。需要固定时加 `--backend`。
 
 包里的 `MCP.cmd` 仍然可用，老配置不需要改；它和执行 `python -m logic_agent.mcp_server` 是同一个入口。
+
+## 经 npx 启动（`--via-npx`）
+
+默认写的是**包内解释器的绝对路径**，所以新版 `logic-agent-mcp` 装到新的 npx 缓存目录后，旧配置仍指向旧目录——这是“升级了但 MCP 还是老版本”的原因。加 `--via-npx` 改成经 npx 启动（老的 `--auto-update` 仍作为隐藏别名可用）：
+
+```text
+cmd /c npx -y logic-agent-mcp@latest --data-dir C:\Users\<you>\AppData\Local\logic-agent
+```
+
+- `npx` 的缓存目录名是 spec 字符串的哈希，`@latest` 每次解析到同一个目录（如 `_npx\b8cfd50c6df01043`）；每次启动都会联网比对 tarball 地址，发现新版本就地把该目录换掉，**配置本身不用改**，重启客户端即生效。离线时用缓存那份照常启动。
+- Windows 上必须是 `cmd /c npx ...`：`npx` 是 `.cmd` shim，Node 系客户端直接 spawn 会 `EINVAL`，裸 `npx` 又找不到可执行文件。安装器已按平台写好。
+- 数据目录随之移到 `%LOCALAPPDATA%\logic-agent`（Linux/macOS 是 `$XDG_DATA_HOME|~/.local/share/logic-agent`）——在 npx 缓存之外，清缓存、换版本都不会丢采集。老配置里的 `--data-dir <包>\data\captures` 需要手动拷过去，或继续用 `--data-dir` 指回去。
+- 代价：每次启动多约 1.4 秒（热缓存实测 1.52 s vs 0.11 s），并要求机器上有 Node/npm。不需要追新版就别开。
+- 固定版本或改用别源：`logic-agent mcp-install --via-npx --npx-package logic-agent-mcp@1.4.1`。
+- 想退回固定路径：`logic-agent mcp-install --remove` 再跑一次不带 `--via-npx` 的安装。
 
 ## 手动配置
 
