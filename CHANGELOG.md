@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-04
+
 ### Added
 - `mcp-install --via-npx`：不写包内解释器的绝对路径，改让客户端经 npx 启动（Windows `cmd /c npx -y logic-agent-mcp@latest`，其它平台 `npx -y ...`）。npx 的缓存目录按 spec 字符串哈希，`@latest` 每次启动重新解析、发现新版就地把该目录换掉，客户端配置不用改，重启即生效；采集目录随之固定到 `%LOCALAPPDATA%\logic-agent`（`$XDG_DATA_HOME|~/.local/share`），不在 npx 缓存里，升级不丢数据。`--npx-package` 可固定版本或换源；旧的 `--auto-update` 保留为隐藏别名。
 
